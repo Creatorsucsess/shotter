@@ -2,6 +2,7 @@
 низкие контролы, нажатие каждой кнопки, окна во всех темах и шрифтах.
 Запуск: QT_QPA_PLATFORM=offscreen .venv/bin/python tests/ui_audit.py"""
 import os, sys, tempfile, shutil, time, traceback
+from pathlib import Path
 os.environ["SHOTTER_DIR"] = tempfile.mkdtemp(prefix="shotter_test_")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from PyQt6.QtWidgets import (QApplication, QWidget, QCheckBox, QPushButton, QLineEdit, QComboBox, QSlider, QLabel, QToolButton,
@@ -17,8 +18,8 @@ class TestSettings(QtCore.QSettings):
         super().__init__(os.path.join(os.environ["SHOTTER_DIR"], "prefs.ini"), QtCore.QSettings.Format.IniFormat)
 
 
-QtCore.QSettings = TestSettings  # до импорта main: он создаёт настройки при загрузке
-import main
+QtCore.QSettings = TestSettings  # до импорта кода: он создаёт настройки при загрузке
+from whole import main
 main.Translator.program = staticmethod(lambda: "")  # аудит нажимает все кнопки: без настоящего перевода и загрузки языков
 main.QDesktopServices.openUrl = staticmethod(lambda url: True)  # и без открытия ссылок в браузере
 assert main.prefs.s.fileName().startswith(os.environ["SHOTTER_DIR"]), "тест не изолирован от настоящих настроек"
@@ -265,7 +266,7 @@ def run_onboarding_hotkeys():
 def run_static():
     """Системные меню QMenu разрешены только в запасном меню трея; везде должно быть меню приложения."""
     import re
-    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "main.py"), encoding="utf-8").read()
+    src = "\n".join(p.read_text(encoding="utf-8") for p in sorted((Path(__file__).resolve().parent.parent / "shotter").glob("*.py")))
     for blk in re.split(r"\n(?=    def |def |class )", src):
         head = blk.splitlines()[0] if blk.splitlines() else ""
         for pat in ("QMenu(", ".setMenu(", ".addMenu("):

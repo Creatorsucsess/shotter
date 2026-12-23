@@ -13,6 +13,18 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pyinstaller
 Открой dmg, перетащи Shotter в «Программы». Первый запуск: правый клик → «Открыть» (подпись ad-hoc).
 Запуск без сборки: `.venv/bin/python main.py`.
 
+## Устройство кода
+
+`main.py` только запускает приложение, весь код лежит в папке `shotter`:
+
+- **Основа:** `config.py` (настройки, пути), `mac.py` (работа с macOS), `hotkeys.py`, `theme.py`, `icons.py`, `widgets.py` (общие кнопки и меню).
+- **Снимок:** `overlay.py` (выделение и редактор), `editor.py` (готовая картинка), `scroll.py` (длинный снимок), `drawing.py` (пометки), `files.py` (сохранение и история).
+- **Распознавание:** `vision.py` (текст, лица, QR), `sensitive.py` (личные данные), `charts.py` (таблица в график).
+- **Окна:** `library.py`, `notch.py`, `settings_window.py`, `chart_window.py`, `text_window.py`, `onboarding.py`, `pin.py`, `menubar.py`.
+- **Сборка вместе:** `app.py`.
+
+Модули импортируют друг друга только в одну сторону, от окон к основе. Проверка интерфейса: `QT_QPA_PLATFORM=offscreen .venv/bin/python tests/ui_audit.py`.
+
 ## Разрешения macOS
 
 Системные настройки → Конфиденциальность и безопасность:
