@@ -14,6 +14,13 @@ for mp in /Volumes/Shotter*; do [ -d "$mp" ] && hdiutil detach "$mp" >/dev/null 
 PLIST=dist/Shotter.app/Contents/Info.plist
 /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$PLIST" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :NSScreenCaptureUsageDescription string 'Shotter делает снимки экрана'" "$PLIST" 2>/dev/null || true
+# переводчик: системный Translation доступен только из Swift, поэтому это отдельная программа внутри приложения
+if command -v swiftc >/dev/null; then
+  swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos15.0" translate.swift -o build/shotter-translate
+  cp build/shotter-translate dist/Shotter.app/Contents/MacOS/
+else
+  echo "swiftc не найден: приложение соберётся без перевода (нужны Command Line Tools)"
+fi
 # подпись: локальный сертификат «Shotter Local Signing» даёт приложению постоянную идентичность,
 # и разрешение «Запись экрана» не слетает после пересборки. Без сертификата подпись ad-hoc.
 APP=dist/Shotter.app
@@ -30,6 +37,7 @@ fi
 # вложенный код подписываем изнутри наружу (--deep ломает подпись фреймворков Qt)
 find "$APP" -depth \( -name "*.dylib" -o -name "*.so" \) -type f -exec "${SIGN[@]}" {} \;
 find "$APP" -depth -name "*.framework" -type d -exec "${SIGN[@]}" {} \; 2>/dev/null || true
+[ -f "$APP/Contents/MacOS/shotter-translate" ] && "${SIGN[@]}" "$APP/Contents/MacOS/shotter-translate"
 "${FINAL[@]}" "$APP"
 codesign -v --strict "$APP" && echo "подпись корректна"
 codesign -d -r- "$APP" 2>&1 | tail -1

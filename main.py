@@ -12,19 +12,20 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import weakref
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from PyQt6 import sip
-from PyQt6.QtCore import (QBuffer, QByteArray, QEasingCurve, QIODevice, QMarginsF, QMimeData, QObject, QPoint,
-                          QPointF, QPropertyAnimation, QRect, QRectF, QSettings, QSize, QSizeF, Qt, QTimer, QUrl,
+from PyQt6.QtCore import (QBuffer, QByteArray, QEasingCurve, QEvent, QFile, QIODevice, QMarginsF, QMimeData, QObject, QPoint,
+                          QPointF, QProcess, QPropertyAnimation, QRect, QRectF, QSettings, QSize, QSizeF, Qt, QTimer, QUrl,
                           pyqtSignal)
 from PyQt6.QtGui import (QColor, QCursor, QDesktopServices, QDrag, QFont, QFontMetrics, QGuiApplication,
-                         QIcon, QImage, QKeySequence, QLinearGradient, QPageSize, QShortcut, QPainter, QPainterPath, QPalette, QPdfWriter, QPen, QPixmap,
+                         QIcon, QImage, QImageReader, QKeySequence, QLinearGradient, QPageSize, QShortcut, QPainter, QPainterPath, QPalette, QPdfWriter, QPen, QPixmap,
                          QPolygonF)
-from PyQt6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QSplitter, QColorDialog, QComboBox, QFrame, QMessageBox, QScrollArea, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QSizePolicy,
+from PyQt6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QSplitter, QStackedWidget, QColorDialog, QComboBox, QFrame, QMessageBox, QScrollArea, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QSizePolicy,
                              QGraphicsBlurEffect, QGraphicsPixmapItem, QGraphicsScene, QHeaderView, QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QSlider, QSystemTrayIcon, QTableWidget, QTableWidgetItem, QToolButton,
                              QVBoxLayout, QWidget)
 
@@ -42,11 +43,12 @@ WIDTHS = [2, 4, 6, 10]  # тонкая, средняя, толстая, жирн
 TOOLS = [("pen", "✎", "Карандаш (P)"), ("line", "╱", "Линия (L)"), ("arrow", "➚", "Стрелка (A)"),
          ("rect", "▭", "Рамка (R)"), ("ellipse", "◯", "Эллипс (E)"), ("marker", "▌", "Маркер (M)"),
          ("text", "T", "Текст (T)"), ("badge", "①", "Нумерованная метка (N)"),
-         ("blur", "▦", "Скрыть данные, пикселизация (B)")]
+         ("blur", "▦", "Скрыть данные, пикселизация (B)"),
+         ("focus", "◎", "Фокус: затемнить всё вокруг области (F)")]
 # клавиша (физическая, работает в любой раскладке) -> инструмент; V возвращает режим выбора
 TOOL_KEYS = {"p": "pen", "l": "line", "a": "arrow", "r": "rect", "e": "ellipse", "m": "marker", "t": "text",
-             "n": "badge", "b": "blur", "i": "picker", "v": None}
-TWO_POINT = ("line", "arrow", "rect", "ellipse", "blur")  # фигуры из двух точек: у них есть ручки концов
+             "n": "badge", "b": "blur", "f": "focus", "i": "picker", "v": None}
+TWO_POINT = ("line", "arrow", "rect", "ellipse", "blur", "focus")  # фигуры из двух точек: у них есть ручки концов
 HANDLES = ("tl", "t", "tr", "r", "br", "b", "bl", "l")
 HANDLE_CURSORS = {"tl": Qt.CursorShape.SizeFDiagCursor, "br": Qt.CursorShape.SizeFDiagCursor,
                   "tr": Qt.CursorShape.SizeBDiagCursor, "bl": Qt.CursorShape.SizeBDiagCursor,
@@ -84,6 +86,7 @@ class Prefs(QObject):
     quality = _pref("quality", 92, int)
     glass = _pref("glass", 55, int)  # прозрачность стекла, 0 = матовое, 100 = почти прозрачное
     after_capture = _pref("after_capture", "editor", str)  # editor | copy | save
+    text_style = _pref("text_style", "outline", str)  # ключ из TEXT_STYLES
     blur_style = _pref("blur_style", "blur", str)  # blur | pixel
     backdrop = _pref("backdrop", "", str)  # ключ из BACKDROPS или "" (без фона)
     backdrop_pad = _pref("backdrop_pad", 40, int)  # поля вокруг снимка, логические пиксели
@@ -521,6 +524,31 @@ def draw_icon(p, kind, r, col, btn=None):
     elif kind == "text":
         p.drawLine(P(5, 5.5), P(15, 5.5))
         p.drawLine(P(10, 5.5), P(10, 15.5))
+    elif kind == "text_plain":
+        p.drawLine(P(6, 6), P(14, 6))
+        p.drawLine(P(10, 6), P(10, 14.5))
+    elif kind == "text_plate":
+        p.setBrush(col)
+        p.drawRoundedRect(QRectF(3, 3, 14, 14), 3, 3)
+        p.setPen(QPen(contrast(col), 1.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawLine(P(6.8, 6.8), P(13.2, 6.8))
+        p.drawLine(P(10, 6.8), P(10, 13.6))
+    elif kind == "text_outline":
+        p.setPen(QPen(col, 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.drawPolygon(QPolygonF([P(4, 4), P(16, 4), P(16, 8), P(12, 8), P(12, 16.5), P(8, 16.5), P(8, 8), P(4, 8)]))
+    elif kind == "focus":
+        for x, y, sx, sy in ((3.5, 3.5, 1, 1), (16.5, 3.5, -1, 1), (3.5, 16.5, 1, -1), (16.5, 16.5, -1, -1)):
+            p.drawPolyline(QPolygonF([P(x + 3.6 * sx, y), P(x, y), P(x, y + 3.6 * sy)]))
+        p.setBrush(col)
+        p.drawEllipse(P(10, 10), 2.6, 2.6)
+    elif kind == "scroll":
+        p.drawRoundedRect(QRectF(5, 2.5, 10, 15), 2, 2)
+        p.drawLine(P(10, 6), P(10, 13.5))
+        p.drawPolyline(QPolygonF([P(7.6, 11.2), P(10, 13.6), P(12.4, 11.2)]))
+    elif kind == "more":
+        p.setBrush(col)
+        for x in (4.5, 10, 15.5):
+            p.drawEllipse(P(x, 10), 0.9, 0.9)
     elif kind == "blur":
         for i in range(3):
             for j in range(3):
@@ -586,9 +614,6 @@ def draw_icon(p, kind, r, col, btn=None):
             a = math.radians(i * 45)
             p.drawLine(P(10 + 6.6 * math.cos(a), 10 + 6.6 * math.sin(a)),
                        P(10 + 7.8 * math.cos(a), 10 + 7.8 * math.sin(a)))
-    elif kind == "power":
-        p.drawArc(QRectF(4.5, 5, 11, 11), 120 * 16, 300 * 16)
-        p.drawLine(P(10, 3.5), P(10, 9.5))
     elif kind == "open":  # квадрат со стрелкой наружу
         p.drawPolyline(QPolygonF([P(8.5, 4.5), P(4.5, 4.5), P(4.5, 15.5), P(15.5, 15.5), P(15.5, 11.5)]))
         p.drawLine(P(9.5, 10.5), P(16, 4))
@@ -756,7 +781,7 @@ class Dot(QToolButton):
     def __init__(self, overlay, color):
         super().__init__()
         self.ov, self.col = overlay, color
-        self.setFixedSize(20, 20)
+        self.setFixedSize(27, 27)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def paintEvent(self, _):
@@ -766,10 +791,10 @@ class Dot(QToolButton):
         if self.ov.color == self.col:
             p.setPen(QPen(QColor(fg_color()), 1.6))
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawEllipse(c, 9, 9)
+            p.drawEllipse(c, 12, 12)
         p.setPen(QPen(QColor(0, 0, 0, 50), 1))
         p.setBrush(self.col)
-        p.drawEllipse(c, 6.2, 6.2)
+        p.drawEllipse(c, 9, 9)
 
 
 class Sep(QWidget):
@@ -877,10 +902,26 @@ class SettingsWindow(GlassWindow):
         super().__init__(Qt.WindowType.Window | Qt.WindowType.WindowTitleHint | Qt.WindowType.WindowCloseButtonHint)
         self.setWindowTitle("Настройки Shotter")
         self.setStyleSheet(ui_css())  # стиль до создания элементов: размеры считаются уже с ним
-        content = QWidget()
-        root = QVBoxLayout(content)
-        root.setContentsMargins(22, 44, 22, 22)
-        root.setSpacing(4)
+        self.pages = QStackedWidget()
+        self.tabs = QButtonGroup(self)
+        tab_row = QHBoxLayout()
+        tab_row.setContentsMargins(22, 44, 22, 0)
+        tab_row.setSpacing(6)
+        roots = {}
+        for i, name in enumerate(("Снимок", "Сохранение", "Приватность", "Клавиши")):
+            page = QWidget()
+            roots[name] = QVBoxLayout(page)
+            roots[name].setContentsMargins(22, 6, 22, 8)
+            roots[name].setSpacing(4)
+            self.pages.addWidget(page)
+            tab = QPushButton(name)
+            tab.setCheckable(True)
+            tab.setChecked(i == 0)
+            tab.setStyleSheet("QPushButton{padding:0 12px;}")
+            self.tabs.addButton(tab, i)
+            tab_row.addWidget(tab)  # без равных долей: у длинных названий кнопка шире
+        self.tabs.idClicked.connect(self.pages.setCurrentIndex)
+        root = roots["Снимок"]
 
         self.fmt = QComboBox()
         for key, (label, _, _) in FORMATS.items():
@@ -921,7 +962,8 @@ class SettingsWindow(GlassWindow):
             ("Поля", self.pad, "Расстояние от снимка до края"),
         ])
 
-        self._section(root, "Сохранение", [
+        root = roots["Сохранение"]
+        self._section(root, "Файл", [
             ("Формат", self.fmt, ""),
             ("Качество", self._box(self.quality, self.q_val), "Для JPEG, HEIC и WebP"),
             ("Папка", self._box(self.dir_lbl, pick), ""),
@@ -932,6 +974,7 @@ class SettingsWindow(GlassWindow):
         self.glass.setRange(0, 100)
         self.glass.setMinimumWidth(120)
         self.glass.valueChanged.connect(lambda v: setattr(prefs, "glass", v))
+        root = roots["Снимок"]
         self._section(root, "Внешний вид", [
             ("Прозрачность стекла", self._box(self._hint("матовое"), self.glass, self._hint("прозрачное")),
              "Тема и прозрачность берутся из системных настроек", True),
@@ -956,7 +999,8 @@ class SettingsWindow(GlassWindow):
             self.blur_style.addItem(label, key)
         self.blur_style.currentIndexChanged.connect(
             lambda: (setattr(prefs, "blur_style", self.blur_style.currentData()), self.parent_update()))
-        self._section(root, "Приватность", [
+        root = roots["Приватность"]
+        self._section(root, "Скрытие данных", [
             ("Скрывать конфиденциальные данные", self.auto_blur, "Закрываются при выделении"),
             ("Стиль скрытия", self.blur_style, "Размытие мягкое, пикселизация крупными квадратами"),
             ("Что скрывать", kinds, "Отключи типы, которые закрываются зря", True),
@@ -970,32 +1014,39 @@ class SettingsWindow(GlassWindow):
             edit.picked.connect(lambda combo, a=attr: self._set_hotkey(a, combo))
             self.hk_edits[attr] = edit
             rows.append((label, edit, ""))
-        self._section(root, "Горячие клавиши", rows)
+        self._section(roots["Клавиши"], "Горячие клавиши", rows)
+        for lay in roots.values():
+            lay.addStretch(1)
         quit_btn = QPushButton("Выйти из Shotter")
         quit_btn.setToolTip("Cmd+Q")
         quit_btn.clicked.connect(QApplication.quit)
         foot = QHBoxLayout()
-        foot.setContentsMargins(0, 14, 0, 0)
+        foot.setContentsMargins(22, 8, 22, 18)
         foot.addStretch(1)
         foot.addWidget(quit_btn)
-        root.addLayout(foot)
         QShortcut(QKeySequence.StandardKey.Quit, self, activated=QApplication.quit)
         # содержимое прокручивается, если не помещается на экране
         scroll = QScrollArea(self)
-        scroll.setWidget(content)
+        scroll.setWidget(self.pages)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.viewport().setAutoFillBackground(False)
-        content.setAutoFillBackground(False)
+        self.pages.setAutoFillBackground(False)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(scroll)
+        outer.setSpacing(0)
+        outer.addLayout(tab_row)
+        outer.addWidget(scroll, 1)
+        outer.addLayout(foot)
         self.apply_theme()  # стиль до расчёта размеров: он меняет высоту галочек и полей
-        content.layout().activate()
+        for i in range(self.pages.count()):
+            self.pages.widget(i).layout().activate()
         avail = QGuiApplication.primaryScreen().availableGeometry().height()
-        content.setMinimumHeight(content.sizeHint().height())
-        self.setFixedSize(480, min(content.sizeHint().height(), int(avail * 0.88)))
+        need = self.pages.sizeHint().height()
+        self.pages.setMinimumHeight(need)
+        chrome = tab_row.sizeHint().height() + foot.sizeHint().height()
+        self.setFixedSize(480, min(need + chrome, int(avail * 0.88)))
         self.apply_theme()
 
     @staticmethod
@@ -1086,6 +1137,16 @@ class Ann:
     points: list = field(default_factory=list)
     text: str = ""
     auto: bool = False
+    style: str = "plain"  # для текста: ключ из TEXT_STYLES
+
+
+TEXT_STYLES = {"outline": "с обводкой", "plate": "на подложке", "plain": "без фона"}
+
+
+def contrast(color):
+    """Чёрный или белый: что лучше читается рядом с этим цветом."""
+    lum = 0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue()
+    return QColor("black") if lum > 150 else QColor("white")
 
 
 def text_font(width):
@@ -1095,6 +1156,30 @@ def text_font(width):
     return f
 
 
+def draw_anns(p, anns, base, dpr, area):
+    """Все пометки по порядку. Если есть фокус, сначала скрытые места, потом затемнение, а поверх него остальное:
+    стрелки и подписи остаются яркими, скрытое не просвечивает."""
+    focus = [a for a in anns if a.kind == "focus" and len(a.points) >= 2]
+    if focus:
+        for a in anns:
+            if a.kind == "blur":
+                draw_ann(p, a, base, dpr)
+        holes = QPainterPath()
+        for a in focus:
+            hole = QPainterPath()
+            hole.addRoundedRect(QRectF(QRect(a.points[0], a.points[-1]).normalized()), 8, 8)
+            holes = holes.united(hole)
+        dim = QPainterPath()
+        dim.addRect(QRectF(area))
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.fillPath(dim.subtracted(holes), QColor(0, 0, 0, 150))
+        p.restore()
+    for a in anns:
+        if a.kind != "focus" and not (focus and a.kind == "blur"):
+            draw_ann(p, a, base, dpr)
+
+
 def draw_ann(p, a, base=None, dpr=1.0):
     p.save()
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -1102,9 +1187,22 @@ def draw_ann(p, a, base=None, dpr=1.0):
     pts = a.points
     if a.kind == "text":
         f = text_font(a.width)
-        p.setFont(f)
-        p.setPen(a.color)
-        p.drawText(QPointF(pts[0].x() + 2, pts[0].y() + QFontMetrics(f).ascent() + 2), a.text)
+        at = QPointF(pts[0].x() + 2, pts[0].y() + QFontMetrics(f).ascent() + 2)
+        if a.style == "outline":
+            path = QPainterPath()
+            path.setFillRule(Qt.FillRule.WindingFill)  # контуры букв пересекаются: иначе в них остаются прорези
+            path.addText(at, f, a.text)
+            p.strokePath(path, QPen(contrast(a.color), max(3.0, f.pointSize() * 0.2), Qt.PenStyle.SolidLine,
+                                    Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.fillPath(path, a.color)
+        else:
+            if a.style == "plate":
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(a.color)
+                p.drawRoundedRect(QRectF(ann_rect(a)), 6, 6)
+            p.setFont(f)
+            p.setPen(contrast(a.color) if a.style == "plate" else a.color)
+            p.drawText(at, a.text)
     elif a.kind in ("pen", "marker"):
         if a.kind == "marker":
             c = QColor(a.color)
@@ -1294,12 +1392,12 @@ def beautify(img: QImage, key: str, scale: float) -> QImage:
 
 
 def copy_ann(a):
-    return Ann(a.kind, QColor(a.color), a.width, [QPoint(q) for q in a.points], a.text, a.auto)
+    return Ann(a.kind, QColor(a.color), a.width, [QPoint(q) for q in a.points], a.text, a.auto, a.style)
 
 
 def ann_sig(anns):
     """Сигнатура набора объектов: по ней видно, изменилось ли что-то."""
-    return [(a.kind, tuple((q.x(), q.y()) for q in a.points), a.width, a.color.name(), a.text) for a in anns]
+    return [(a.kind, tuple((q.x(), q.y()) for q in a.points), a.width, a.color.name(), a.text, a.style) for a in anns]
 
 
 def _overlap(a, b):
@@ -1321,7 +1419,8 @@ def ann_rect(a):
     pts = a.points
     if a.kind == "text":
         fm = QFontMetrics(text_font(a.width))
-        return QRect(pts[0].x(), pts[0].y(), fm.horizontalAdvance(a.text) + 6, fm.height() + 4)
+        r = QRect(pts[0].x(), pts[0].y(), fm.horizontalAdvance(a.text) + 6, fm.height() + 4)
+        return r.adjusted(-6, -2, 6, 2) if a.style == "plate" else r
     if a.kind == "badge":
         r = int(9 + a.width * 1.6)
         return QRect(pts[0].x() - r, pts[0].y() - r, r * 2, r * 2)
@@ -1342,11 +1441,11 @@ def ann_hit(a, pos, tol=6):
         return any(_seg_dist(pos, pts[i], pts[i + 1]) <= half for i in range(len(pts) - 1))
     if a.kind in ("line", "arrow"):
         return len(pts) >= 2 and _seg_dist(pos, pts[0], pts[-1]) <= a.width / 2 + tol + (3 if a.kind == "arrow" else 0)
-    if a.kind in ("rect", "ellipse", "blur") and len(pts) >= 2:
+    if a.kind in ("rect", "ellipse", "blur", "focus") and len(pts) >= 2:
         r = QRect(pts[0], pts[-1]).normalized()
         if a.kind == "blur":
             return r.adjusted(-2, -2, 2, 2).contains(pos)
-        if a.kind == "rect":
+        if a.kind in ("rect", "focus"):  # фокус берётся за край: внутри него лежат другие пометки
             outer, inner = r.adjusted(-tol, -tol, tol, tol), r.adjusted(tol, tol, -tol, -tol)
             return outer.contains(pos) and not (inner.width() > 0 and inner.height() > 0 and inner.contains(pos))
         rx, ry = max(r.width() / 2, 1), max(r.height() / 2, 1)
@@ -1363,7 +1462,7 @@ def constrain(p0, p, kind):
         ang = round(math.atan2(dy, dx) / step) * step
         length = math.hypot(dx, dy)
         return QPoint(round(p0.x() + length * math.cos(ang)), round(p0.y() + length * math.sin(ang)))
-    if kind in ("rect", "ellipse", "blur"):
+    if kind in ("rect", "ellipse", "blur", "focus"):
         m = max(abs(dx), abs(dy))
         return QPoint(p0.x() + (m if dx >= 0 else -m), p0.y() + (m if dy >= 0 else -m))
     return p
@@ -1404,23 +1503,48 @@ class EscLineEdit(QLineEdit):
             e.accept()
 
 
+class ScanJob:
+    """Поиск конфиденциальных данных в отдельном потоке. Результат забирает основной поток (ready / wait)."""
+
+    def __init__(self, img, kinds, sel):
+        self.sel, self.boxes, self.failed = QRect(sel), [], True  # пока не доказано обратное: не проверено; sel: где стояла рамка в момент запуска
+        self._args = (img, kinds)
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        try:
+            self.boxes, self.failed = find_sensitive(*self._args), False
+        except ScanError as ex:
+            self.boxes = ex.boxes
+
+    def ready(self):
+        return not self._thread.is_alive()
+
+    def wait(self):
+        self._thread.join()
+
+
 class Overlay(QWidget):
     done = pyqtSignal()
     result = pyqtSignal(str, str)  # (сообщение для выреза, путь к картинке или "")
     pinned = pyqtSignal(QImage, QRect, float)  # (картинка, место на экране, масштаб экрана)
-    text_ready = pyqtSignal(str)  # распознанный текст, чтобы показать его в окне
+    text_ready = pyqtSignal(str, list)  # распознанный текст и QR-коды, чтобы показать их в окне
     share_requested = pyqtSignal(str)  # путь к файлу для системного меню «Поделиться»
+    scroll_requested = pyqtSignal(QRect)  # место на экране, с которого снимать длинный снимок
     chart_requested = pyqtSignal(QImage)  # чистый фрагмент снимка: из таблицы на нём построят график
 
-    def __init__(self, shot: QPixmap, geometry: QRect, ocr_mode=False):
+    def __init__(self, shot: QPixmap, geometry: QRect, ocr_mode=False, scroll_mode=False):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                          | Qt.WindowType.Tool)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
-        self.ocr_mode = ocr_mode
+        self.ocr_mode, self.scroll_mode = ocr_mode, scroll_mode
+        self.host: EditorHost | None = None  # окно вокруг готовой картинки; у снимка экрана его нет
         self._tb_ready = False
         self.shot = shot
         self.shot_img = shot.toImage()
+        self.shot_img.setDevicePixelRatio(1.0)  # дальше работаем в пикселях
         self.dpr = shot.devicePixelRatio()
         self.setGeometry(geometry)
         self.setMouseTracking(True)
@@ -1447,10 +1571,36 @@ class Overlay(QWidget):
         self._dismissed: list[QRect] = []  # автоскрытие, которое пользователь удалил как лишнее
         self.scan_failed = False  # проверка на данные не удалась: говорим об этом, а не молчим
         self.notice = ""  # предупреждение прямо на снимке
+        self.info = ""  # короткий ответ на действие, гаснет сам
+        self._forced = False  # проверку запустили кнопкой: отвечаем, даже если ничего не нашлось
+        self._info_timer = QTimer(self, singleShot=True, interval=2500)
+        self._info_timer.timeout.connect(lambda: self._say(""))
         self._scan = QTimer(self, singleShot=True)
         self._scan.timeout.connect(self.auto_blur)
+        self._job: ScanJob | None = None
+        self._rescan = False  # пока шла проверка, рамка изменилась: нужна ещё одна
+        self._poll = QTimer(self, interval=40)
+        self._poll.timeout.connect(self._scan_tick)
         self.toolbar = self._build_toolbar()
         self.toolbar.hide()
+
+    # ---- место на экране: снимок экрана занимает его целиком, готовая картинка лежит в окне с прокруткой ----
+    def _view(self):
+        """Видимая часть картинки в её координатах."""
+        if self.host is None:
+            return self.rect()
+        return QRect(-self.pos(), self.host.scroll.viewport().size()).intersected(self.rect())
+
+    def _bounds(self):
+        """Где могут стоять панели: весь экран в координатах картинки."""
+        return self.rect() if self.host is None else QRect(self.mapFrom(self.host, QPoint(0, 0)), self.host.size())
+
+    def _src(self, r):
+        """Прямоугольник картинки в пикселях. Вся картинка целиком отдаётся без потери крайних пикселей."""
+        if r == self.rect():
+            return self.shot_img.rect()
+        d = self.dpr
+        return QRect(int(r.x() * d), int(r.y() * d), int(r.width() * d), int(r.height() * d)).intersected(self.shot_img.rect())
 
     # ---- панели инструментов: слева вертикальная полоса с рисованием, снизу действия ----
     def _build_toolbar(self):
@@ -1480,6 +1630,8 @@ class Overlay(QWidget):
             b.clicked.connect(lambda _=False, v=w: self._set_width(v))
             self.width_btns[w] = b
             rl.addWidget(b, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.style_btn = self._action("text_outline", "", "", self._next_text_style, size=30)
+        rl.addWidget(self.style_btn, 0, Qt.AlignmentFlag.AlignHCenter)
         dots = QWidget()
         grid = QGridLayout(dots)
         grid.setContentsMargins(0, 2, 0, 2)
@@ -1490,7 +1642,7 @@ class Overlay(QWidget):
             d.clicked.connect(lambda _=False, c=col: self._pick_color(c))
             self.color_dots.append(d)
             grid.addWidget(d, i // 2, i % 2)
-        picker = Btn("picker", tip="Пипетка: взять цвет с экрана", size=22)
+        picker = Btn("picker", tip="Пипетка: взять цвет с экрана", size=27)
         picker.setCheckable(True)
         picker.clicked.connect(lambda: self._set_tool("picker"))
         self.tool_btns["picker"] = picker
@@ -1499,7 +1651,7 @@ class Overlay(QWidget):
         self.custom_dot.clicked.connect(lambda: self._pick_color(self.custom_dot.col))
         self.custom_dot.hide()
         grid.addWidget(self.custom_dot, 4, 0, Qt.AlignmentFlag.AlignCenter)
-        more = Btn("plus", tip="Свой цвет…", size=22)
+        more = Btn("plus", tip="Свой цвет…", size=27)
         more.clicked.connect(self._custom_color)
         grid.addWidget(more, 3, 1, Qt.AlignmentFlag.AlignCenter)
         rl.addWidget(dots, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -1521,34 +1673,21 @@ class Overlay(QWidget):
         lay.addSpacing(5)
         lay.addWidget(Sep(True))
         lay.addSpacing(5)
-        # группа 2: оформление
-        self.title_btn = self._action("title", "", "Заголовок снимка", self._edit_title, size=34)
-        self.title_btn.setCheckable(True)
-        lay.addWidget(self.title_btn)
-        lay.addWidget(self._action("chart", "", "Построить график из таблицы на снимке", self.make_chart, size=34))
-        self.backdrop_btn = self._action("backdrop", "", "Фон, поля и тень вокруг снимка", self._pick_backdrop, size=34)
-        self.backdrop_btn.setCheckable(True)
-        self.backdrop_btn.setChecked(prefs.backdrop in BACKDROPS)
-        lay.addWidget(self.backdrop_btn)
+        # остальное: оформление, отправка, формат
+        self.more_btn = self._action("more", "Ещё", "Заголовок, фон, закрепить, поделиться, график, печать, формат",
+                                     self._show_more)
+        self.more_btn.setCheckable(True)
+        lay.addWidget(self.more_btn)
         lay.addSpacing(5)
         lay.addWidget(Sep(True))
         lay.addSpacing(5)
-        # группа 3: куда отправить
-        lay.addWidget(self._action("pin", "", "Закрепить на экране", self.pin, size=34))
-        lay.addWidget(self._action("share", "", "Поделиться", self.share, size=34))
-        lay.addWidget(self._action("print", "", "Печать", self.print_, size=34))
-        lay.addSpacing(5)
-        lay.addWidget(Sep(True))
-        lay.addSpacing(5)
-        # группа 4: итог
-        self.fmt_btn = Btn("", "PNG ▾", "Формат сохранения")
-        self.fmt_btn.clicked.connect(self._pick_format)
-        lay.addWidget(self.fmt_btn)
-        lay.addWidget(self._action("save", "Сохранить", "Сохранить (Cmd+S)", self.save))
+        # итог
+        self.save_btn = self._action("save", "Сохранить", "", self.save)
+        lay.addWidget(self.save_btn)
         lay.addWidget(self._action("copy", "Копировать", "Копировать (Enter)", self.copy, primary=True))
         lay.addWidget(self._action("close", "", "Закрыть (Esc)", self.close, size=34))
-        self._upd_fmt()
-        prefs.changed.connect(self._upd_fmt)
+        self._upd_buttons()
+        prefs.changed.connect(self._upd_buttons)
         return tb
 
     def _action(self, kind, text, tip, slot, primary=False, size=36):
@@ -1556,31 +1695,63 @@ class Overlay(QWidget):
         b.clicked.connect(slot)
         return b
 
+    def _over_more(self, w):
+        """Всплывающее окно над кнопкой «Ещё», а если сверху нет места, под ней."""
+        w.adjustSize()
+        g = self.more_btn.mapToGlobal(QPoint(0, 0))
+        screen = QGuiApplication.screenAt(g) or QGuiApplication.primaryScreen()
+        above = g.y() - w.height() - 12
+        w.popup(QPoint(g.x(), above if above >= screen.availableGeometry().top() else g.y() + self.more_btn.height() + 12))
+
+    def _after_menu(self, make):
+        """Следующее окошко открывается, когда меню уже закрылось: иначе смена фокуса закроет и его."""
+        def show():
+            if not sip.isdeleted(self) and self.isVisible():
+                self._over_more(make())
+
+        QTimer.singleShot(90, show)
+
+    def _show_more(self):
+        self._upd_buttons()  # клик переключил подсветку кнопки: возвращаем
+        title = self.title_text if len(self.title_text) <= 24 else self.title_text[:23] + "…"
+        self._over_more(PopupMenu([
+            ("title", f"Заголовок: {title}" if title else "Заголовок…", self._edit_title),
+            ("backdrop", f"Фон: {BACKDROPS[prefs.backdrop][0]}" if prefs.backdrop in BACKDROPS else "Фон…",
+             self._pick_backdrop),
+            None,
+            ("pin", "Закрепить на экране", self.pin),
+            ("share", "Поделиться…", self.share),
+            ("chart", "График из таблицы", self.make_chart),
+            ("print", "Печать…", self.print_),
+            *([("scroll", "Длинный снимок", self.scroll_shot)] if self.host is None else []),
+            None,
+            ("save", f"Формат файла: {FORMATS[prefs.fmt][0]}", self._pick_format),
+        ]))
+
     def _pick_format(self):
         """Выбор формата сохранения во всплывающем меню приложения; у текущего формата галочка."""
-        menu = PopupMenu([("check" if k == prefs.fmt else "", label, lambda k=k: setattr(prefs, "fmt", k))
-                          for k, (label, _, _) in FORMATS.items()])
-        menu.adjustSize()
-        g = self.fmt_btn.mapToGlobal(QPoint(0, 0))
-        menu.popup(QPoint(g.x(), g.y() - menu.height() - 8))  # над кнопкой
+        self._after_menu(lambda: PopupMenu([("check" if k == prefs.fmt else "", label, lambda k=k: setattr(prefs, "fmt", k))
+                                            for k, (label, _, _) in FORMATS.items()]))
 
     def _edit_title(self):
-        TitleInput(self.title_text, self._set_title).popup(self.title_btn.mapToGlobal(QPoint(0, -92)))
+        self._after_menu(lambda: TitleInput(self.title_text, self._set_title))
 
     def _set_title(self, text):
         self.title_text = text.strip()
-        self.title_btn.setChecked(bool(self.title_text))
+        self._upd_buttons()
         self.update()
 
     def _pick_backdrop(self):
-        picker = BackdropPicker()
-        pos = self.backdrop_btn.mapToGlobal(QPoint(0, -76))  # над кнопкой
-        picker.popup(pos)
+        self._after_menu(BackdropPicker)
 
-    def _upd_fmt(self):
+    def _upd_buttons(self):
+        """«Ещё» подсвечена, если у снимка есть заголовок или фон: они попадут в результат."""
         try:
-            self.backdrop_btn.setChecked(prefs.backdrop in BACKDROPS)
-            self.fmt_btn.set_label(FORMATS[prefs.fmt][0] + " ▾")
+            self.more_btn.setChecked(bool(self.title_text) or prefs.backdrop in BACKDROPS)
+            self.save_btn.setToolTip(f"Сохранить в {FORMATS[prefs.fmt][0]} (Cmd+S)")
+            self.style_btn.kind = f"text_{prefs.text_style}"
+            self.style_btn.setToolTip(f"Текст {TEXT_STYLES[prefs.text_style]}. Нажми, чтобы сменить")
+            self.style_btn.update()
         except RuntimeError:  # панель уже закрыта
             pass
 
@@ -1622,10 +1793,10 @@ class Overlay(QWidget):
     def _custom_color(self):
         """Системная палитра: оверлей на время скрывается, чтобы не закрывать окно выбора цвета."""
         self._commit_text()
-        self.hide()
+        self.window().hide()
         self._hide_panels()
         c = QColorDialog.getColor(self.color, None, "Цвет")
-        self.show()
+        self.window().show()
         self._place_toolbar()
         self.activateWindow()
         if c.isValid():
@@ -1635,10 +1806,14 @@ class Overlay(QWidget):
 
     def _pick_color(self, color):
         self.color = color
-        for d in self.color_dots:
+        for d in self.color_dots + [self.custom_dot]:
             d.update()
+        if self.edit:
+            le, pos, _c, w, ann = self.edit
+            self.edit = (le, pos, QColor(color), w, ann)
+            self._restyle_edit()
         a = self.sel_ann
-        if a is not None and a.kind != "blur":  # цвет применяется и к выбранному объекту
+        if a is not None and a.kind not in ("blur", "focus"):  # цвет применяется и к выбранному объекту
             self._push_undo()
             a.color = QColor(color)
             self.update()
@@ -1647,8 +1822,12 @@ class Overlay(QWidget):
         self.pen_w = w
         for v, b in self.width_btns.items():
             b.setChecked(v == w)
+        if self.edit:
+            le, pos, c, _w, ann = self.edit
+            self.edit = (le, pos, c, w, ann)
+            self._restyle_edit()
         a = self.sel_ann
-        if a is not None and a.kind != "blur":  # толщина тоже
+        if a is not None and a.kind not in ("blur", "focus"):  # толщина тоже
             self._push_undo()
             a.width = w
             self.update()
@@ -1665,20 +1844,24 @@ class Overlay(QWidget):
         self.rail.adjustSize()
         w, h = self.toolbar.width(), self.toolbar.height()
         rw, rh = self.rail.width(), self.rail.height()
-        x = max(8, min(self.sel.right() - w, self.width() - w - 8))
-        y = self.sel.bottom() + 8
-        if y + h > self.height():
-            y = self.sel.top() - h - 8
-        if y < 0:
-            y = self.sel.bottom() - h - 8
-        rx = self.sel.left() - rw - 10
-        if rx < 8:
-            rx = self.sel.right() + 10
-        if rx + rw > self.width() - 8:
-            rx = self.sel.left() + 8
-        ry = max(8, min(self.sel.top(), self.height() - rh - 8))
+        area, s = self._bounds(), self.sel
+        if self.host is not None:  # картинка прокручена: панели стоят у видимой части
+            s = s.intersected(self._view()) if s.intersects(self._view()) else self._view()
+        left, top, right, bottom = area.left(), area.top(), area.left() + area.width(), area.top() + area.height()
+        x = max(left + 8, min(s.right() - w, right - w - 8))
+        y = s.bottom() + 8
+        if y + h > bottom:
+            y = s.top() - h - 8
+        if y < top:
+            y = s.bottom() - h - 8
+        rx = s.left() - rw - 10
+        if rx < left + 8:
+            rx = s.right() + 10
+        if rx + rw > right - 8:
+            rx = s.left() + 8
+        ry = max(top + 8, min(s.top(), bottom - rh - 8))
         bar, rail = QRect(x, y, w, h), QRect(rx, ry, rw, rh)
-        gap, screen = 10, QRect(0, 0, self.width(), self.height())
+        gap, screen = 10, area
 
         def apart(a, b):
             return not a.adjusted(-gap, -gap, gap, gap).intersects(b)
@@ -1690,10 +1873,10 @@ class Overlay(QWidget):
             left_of_bar.moveLeft(bar.left() - rw - gap)  # 2) боковая левее нижней
             right_of_bar.moveLeft(bar.right() + gap + 1)  # 5) боковая правее нижней
             rail_top, bar_below = QRect(rail), QRect(bar)
-            rail_top.moveTop(8)  # 3) боковая прижата к верху, нижняя под ней
+            rail_top.moveTop(top + 8)  # 3) боковая прижата к верху, нижняя под ней
             bar_below.moveTop(rail_top.bottom() + gap + 1)
             rail_bottom, bar_above = QRect(rail), QRect(bar)
-            rail_bottom.moveTop(self.height() - rh - 8)  # 4) боковая прижата к низу, нижняя над ней
+            rail_bottom.moveTop(bottom - rh - 8)  # 4) боковая прижата к низу, нижняя над ней
             bar_above.moveTop(rail_bottom.top() - h - gap - 1)
             for b2, r2 in ((right_of_rail, rail), (bar, left_of_bar), (bar_below, rail_top),
                            (bar_above, rail_bottom), (bar, right_of_bar)):
@@ -1782,7 +1965,8 @@ class Overlay(QWidget):
             self._hide_panels()
         elif self.tool and self.sel.contains(pos):
             if self.tool == "text":
-                self._start_text(pos)
+                hit = self._ann_at(pos)  # клик по готовой надписи правит её, а не ставит новую поверх
+                self._start_text(pos, hit if hit is not None and hit.kind == "text" else None)
             elif self.tool == "badge":
                 self._push_undo()
                 n = 1 + max((int(a.text) for a in self.anns if a.kind == "badge"), default=0)
@@ -1799,6 +1983,8 @@ class Overlay(QWidget):
         shift = bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier)
         old = self._loupe_rect() if self._loupe_active() else None
         self.cursor_pos = pos
+        if self.host is not None and (self.drag or self.cur or self.ann_drag):  # тянем к краю: картинка едет следом
+            self.host.scroll.ensureVisible(pos.x(), pos.y(), 0, 12)
         new = self._loupe_rect() if self._loupe_active() else None
         if (old or new) and not self.drag:  # при перетаскивании и так перерисовывается всё
             self.update((old or new).united(new or old))
@@ -1906,11 +2092,13 @@ class Overlay(QWidget):
     def _after_selection(self, alt):
         """Что делать сразу после выделения: открыть редактор, скопировать или сохранить (⌥ открывает редактор)."""
         mode = prefs.after_capture
-        if self.ocr_mode:
+        if self.scroll_mode:
+            self.scroll_shot()
+        elif self.ocr_mode:
             self._place_toolbar()
             self.ocr()
         elif mode in ("copy", "save") and not alt:
-            self.auto_blur()
+            self.auto_blur()  # copy и _save_quick дождутся результата
             self.copy() if mode == "copy" else self._save_quick()
         else:
             self._place_toolbar()
@@ -2009,6 +2197,8 @@ class Overlay(QWidget):
             self._choose_tool(TOOL_KEYS[name])
         elif have_sel and not ctrl and name in ("1", "2", "3", "4"):
             self._set_width(WIDTHS[int(name) - 1])
+        elif self.host is not None:  # PageUp, PageDown листают длинную картинку
+            super().keyPressEvent(e)
 
     def keyReleaseEvent(self, e):
         if e.key() == Qt.Key.Key_Space and not e.isAutoRepeat():
@@ -2016,29 +2206,53 @@ class Overlay(QWidget):
         super().keyReleaseEvent(e)
 
     # ---- текст ----
-    def _start_text(self, pos):
+    def _start_text(self, pos, ann=None):
+        """Новая надпись или правка готовой (ann): поле ввода встаёт на её место."""
         le = EscLineEdit(self)
-        le.setFont(text_font(self.pen_w))
-        le.setStyleSheet(f"background:rgba(0,0,0,40);color:{self.color.name()};"
-                         "border:1px dashed #aaa;padding:0 2px;")
+        if ann is not None:
+            pos, color, width = ann.points[0], QColor(ann.color), ann.width
+            self.sel_ann = None
+            le.setText(ann.text)
+        else:
+            color, width = QColor(self.color), self.pen_w
+        self.edit = (le, pos, color, width, ann)
         le.move(pos)
-        le.resize(220, le.sizeHint().height())
+        self._restyle_edit()
         le.show()
         le.setFocus()
+        le.textChanged.connect(self._restyle_edit)
         le.returnPressed.connect(self._commit_text)
         le.escaped.connect(self._cancel_text)
-        self.edit = (le, pos, QColor(self.color), self.pen_w)
+        self.update()
+
+    def _restyle_edit(self, *_):
+        """Поле ввода показывает выбранный цвет и размер и растёт вместе с текстом."""
+        le, pos, color, width, _ann = self.edit
+        f = text_font(width)
+        le.setFont(f)
+        back = contrast(color)
+        le.setStyleSheet(f"background:rgba({back.red()},{back.green()},{back.blue()},150);color:{color.name()};"
+                         "border:1px dashed #888;border-radius:0;padding:0 2px;min-height:0;")
+        need = QFontMetrics(f).horizontalAdvance(le.text()) + 40
+        le.resize(max(60, min(max(220, need), self.width() - pos.x() - 4)), le.sizeHint().height())
 
     def _commit_text(self):
         if not self.edit:
             return
-        le, pos, color, width = self.edit
+        le, pos, color, width, ann = self.edit
         self.edit = None
         text = le.text().strip()
         le.deleteLater()
-        if text:
+        if ann is None:
+            if text:
+                self._push_undo()
+                self.anns.append(Ann("text", color, width, [pos], text, style=prefs.text_style))
+        elif not text:  # всё стёрли: надпись удаляется
             self._push_undo()
-            self.anns.append(Ann("text", color, width, [pos], text))
+            self.anns = [x for x in self.anns if x is not ann]
+        elif (text, color, width) != (ann.text, ann.color, ann.width):
+            self._push_undo()
+            ann.text, ann.color, ann.width = text, color, width
         self.setFocus()
         self.update()
 
@@ -2047,10 +2261,36 @@ class Overlay(QWidget):
             self.edit[0].deleteLater()
             self.edit = None
             self.setFocus()
+            self.update()
+
+    def _next_text_style(self):
+        """Обводка, подложка, без фона: для новых надписей и для выбранной."""
+        keys = list(TEXT_STYLES)
+        a = self.sel_ann if self.sel_ann is not None and self.sel_ann.kind == "text" else \
+            (self.edit[4] if self.edit else None)
+        now = a.style if a is not None else prefs.text_style
+        new = keys[(keys.index(now) + 1) % len(keys)]
+        prefs.text_style = new
+        if a is not None:
+            self._push_undo()
+            a.style = new
+        self._upd_buttons()
+        self._say(f"Текст {TEXT_STYLES[new]}")
+
+    def mouseDoubleClickEvent(self, e):
+        pos = e.position().toPoint()
+        hit = self._ann_at(pos) if e.button() == Qt.MouseButton.LeftButton and not self.sel.isNull() else None
+        if hit is not None and hit.kind == "text" and not self.tool:
+            self.ann_drag = None
+            self._start_text(pos, hit)
+        else:
+            self.mousePressEvent(e)
 
     # ---- отрисовка ----
     def paintEvent(self, _):
         p = QPainter(self)
+        if self.host is not None:  # масштаб картинки может быть дробным
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         p.drawPixmap(0, 0, self.shot)
         p.fillRect(self.rect(), QColor(0, 0, 0, 110))
         if not self.sel.isNull():
@@ -2085,9 +2325,10 @@ class Overlay(QWidget):
         w, h = side + 8, side + 8 + 40
         pos = self.cursor_pos
         x, y = pos.x() + 24, pos.y() + 24
-        if x + w > self.width():
+        view = self._view()
+        if x + w > view.x() + view.width():
             x = pos.x() - 24 - w
-        if y + h > self.height():
+        if y + h > view.y() + view.height():
             y = pos.y() - 24 - h
         return QRect(x, y, w, h)
 
@@ -2121,7 +2362,8 @@ class Overlay(QWidget):
         p.setPen(QPen(QColor("white"), 1))
         p.drawRect(cell)
         sizing = not self.sel.isNull() and self.drag and self.drag[0] != "move"
-        line1 = f"{int(self.sel.width() * d)} × {int(self.sel.height() * d)}" if sizing else f"{cx}, {cy}"
+        px_size = self._src(self.sel).size()
+        line1 = f"{px_size.width()} × {px_size.height()}" if sizing else f"{cx}, {cy}"
         f = QFont()
         f.setPixelSize(12)
         f.setBold(True)
@@ -2172,10 +2414,12 @@ class Overlay(QWidget):
     def _paint_selection(self, p):
         s = self.sel
         d = self.dpr
-        p.drawPixmap(s, self.shot, QRect(int(s.x() * d), int(s.y() * d), int(s.width() * d), int(s.height() * d)))
+        src = self._src(s)
+        p.drawPixmap(s, self.shot, src)
         p.setClipRect(s)
-        for a in self.anns + ([self.cur] if self.cur else []):
-            draw_ann(p, a, self.shot_img, d)
+        editing = self.edit[4] if self.edit else None
+        draw_anns(p, [a for a in self.anns + ([self.cur] if self.cur else []) if a is not editing],
+                  self.shot_img, d, s)
         self._paint_sel_ann(p)
         p.setClipping(False)
         if self.title_text:  # так заголовок будет выглядеть над снимком
@@ -2199,7 +2443,7 @@ class Overlay(QWidget):
         for q in (s.topLeft(), QPoint(cx, s.top()), s.topRight(), QPoint(s.right(), cy),
                   s.bottomRight(), QPoint(cx, s.bottom()), s.bottomLeft(), QPoint(s.left(), cy)):
             p.drawRect(q.x() - 3, q.y() - 3, 6, 6)
-        label = f"{int(s.width() * d)} × {int(s.height() * d)}"
+        label = f"{src.width()} × {src.height()}"
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(0, 0, 0, 175))
         band = 46 if self.title_text else 0  # полоса заголовка занимает место над выделением
@@ -2207,21 +2451,24 @@ class Overlay(QWidget):
             ly = s.top() - band - 24
         else:
             ly = s.top() + band + 6
+        if self.host is not None:  # размер и сообщения видны и на прокрученной картинке
+            ly = max(ly, self._view().top() + 6)
         p.drawRoundedRect(QRectF(s.left(), ly, 96, 20), 6, 6)
         p.setPen(QColor("white"))
         p.drawText(s.left() + 10, ly + 14, label)
-        if self.notice:
+        note = "Проверяю данные…" if self._job is not None else self.notice or self.info
+        if note:
             f = QFont()
             f.setPixelSize(12)
             f.setBold(True)
             p.setFont(f)
-            pill = QRectF(s.left(), ly + 26, QFontMetrics(f).horizontalAdvance(self.notice) + 20, 24)
+            pill = QRectF(s.left(), ly + 26, QFontMetrics(f).horizontalAdvance(note) + 20, 24)
             pill.moveLeft(max(4.0, min(pill.left(), self.width() - pill.width() - 4)))
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#c62828"))
+            p.setBrush(QColor("#c62828") if note == self.notice else QColor(0, 0, 0, 190))
             p.drawRoundedRect(pill, 7, 7)
             p.setPen(QColor("white"))
-            p.drawText(pill, int(Qt.AlignmentFlag.AlignCenter.value), self.notice)
+            p.drawText(pill, int(Qt.AlignmentFlag.AlignCenter.value), note)
 
     # ---- действия ----
     def _sync_hide_btn(self):
@@ -2240,32 +2487,63 @@ class Overlay(QWidget):
             self.sel_ann = None
             self.hide_on = False  # после изменения рамки скрытие само не вернётся
             self._scan.stop()
-            self.update()
+            self._say("Скрытие убрано")
         else:
             self._dismissed.clear()
             self.auto_blur(force=True)
         self._sync_hide_btn()
 
     def auto_blur(self, force=False):
-        """Находит на выделенной области почты, телефоны, карты, токены и закрывает их пикселизацией."""
+        """Запускает поиск почт, телефонов, карт, токенов на выделенной области. Идёт в фоне: редактор не замирает,
+        а копирование и сохранение дождутся результата (_finish_scan)."""
         self._scan.stop()
         if force:
-            self.hide_on = True
-        if self.sel.isNull() or not (prefs.auto_blur if self.hide_on is None else self.hide_on):
+            self.hide_on = self._forced = True
+            if not prefs.blur_kinds():
+                self._forced = False
+                self._say("Все типы данных выключены в настройках")
+                return
+        if self.sel.isNull() or not self._want_hide():
             return
-        s, d = self.sel, self.dpr
-        crop = self.shot_img.copy(int(s.x() * d), int(s.y() * d), int(s.width() * d), int(s.height() * d))
+        if self._job is not None:  # вторую проверку рядом не запускаем: они только мешали бы друг другу
+            self._rescan = self._job.sel != self.sel
+            return
+        s = self.sel
+        crop = self.shot_img.copy(self._src(s))
         self.scan_failed, self.notice = False, ""
-        try:
-            found = find_sensitive(crop)
-        except ScanError as ex:
-            found, self.scan_failed = ex.boxes, True
-            self.notice = "Не удалось проверить снимок: скройте данные вручную"
+        self._job = ScanJob(crop, prefs.blur_kinds(), s)
+        self._poll.start()
+        self.update()
+
+    def _say(self, text):
+        self.info = text
+        self._info_timer.start() if text else self._info_timer.stop()
+        self.update()
+
+    def _want_hide(self):
+        return prefs.auto_blur if self.hide_on is None else self.hide_on
+
+    def _scan_tick(self):
+        if self._job is None:
+            self._poll.stop()
+        elif self._job.ready() and not (self.ann_drag or self.cur or self.drag):  # посреди движения мыши не вмешиваемся
+            self._apply_scan()
+
+    def _apply_scan(self):
+        job, self._job = self._job, None
+        again, self._rescan = self._rescan, False
+        self._poll.stop()
+        self.update()
+        if not self._want_hide():  # пока шла проверка, скрытие выключили
+            return
+        self.scan_failed = job.failed
+        self.notice = "Не удалось проверить снимок: скройте данные вручную" if job.failed else ""
+        s, before = job.sel, sum(a.auto for a in self.anns)
         old = [QRect(a.points[0], a.points[-1]).normalized() for a in self.anns if a.auto]
         # удалённое вручную не возвращаем (если только его не вернула отмена)
         skip = [r for r in self._dismissed if not any(_overlap(r, q) > 0.5 for q in old)]
         anns = [a for a in self.anns if not a.auto]
-        for fx, fy, fw, fh in found:
+        for fx, fy, fw, fh in job.boxes:
             p0 = QPoint(int(s.x() + fx * s.width()) - 5, int(s.y() + fy * s.height()) - 3)
             p1 = QPoint(int(s.x() + (fx + fw) * s.width()) + 5, int(s.y() + (fy + fh) * s.height()) + 3)
             if not any(_overlap(QRect(p0, p1), r) > 0.5 for r in skip):
@@ -2273,14 +2551,32 @@ class Overlay(QWidget):
         if ann_sig(anns) != ann_sig(self.anns):
             self._push_undo()
             self.anns = anns
-            self.sel_ann = None
-        self.update()
+            if not any(a is self.sel_ann for a in anns):
+                self.sel_ann = None
         self._sync_hide_btn()
+        if again:
+            self.auto_blur()
+            return
+        forced, self._forced = self._forced, False
+        n = sum(a.auto for a in self.anns)
+        if n and (forced or n != before):
+            self._say(f"Скрыто: {n}")
+        elif forced and not n and not job.failed:
+            self._say("Данных для скрытия не найдено")
 
     def _finish_scan(self):
-        """Перед любой отдачей снимка: отложенная проверка новой области должна успеть закончиться."""
+        """Перед любой отдачей снимка: проверка текущей области должна закончиться, иначе данные уйдут открытыми."""
         if self._scan.isActive() or self.drag:
             self.auto_blur()
+        if self._job is None:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            while self._job is not None:  # второй круг, если рамку успели изменить
+                self._job.wait()
+                self._apply_scan()
+        finally:
+            QApplication.restoreOverrideCursor()
 
     def _done_msg(self, text):
         return text + "\nданные не проверены" if self.scan_failed else text
@@ -2290,7 +2586,7 @@ class Overlay(QWidget):
         self._commit_text()
         img = self.render_final()
         from PyQt6.QtPrintSupport import QPrintDialog, QPrinter
-        self.hide()
+        self.window().hide()
         self._hide_panels()
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
         if QPrintDialog(printer).exec():
@@ -2304,16 +2600,21 @@ class Overlay(QWidget):
             self.result.emit(self._done_msg("Отправлено на печать"), "")
             self.close()
         else:
-            self.show()
+            self.window().show()
             self._place_toolbar()
             self.activateWindow()
 
     def make_chart(self):
         """Строит график из таблицы на выделенном фрагменте (по кнопке, не автоматически)."""
         self._commit_text()
-        s, d = self.sel, self.dpr
-        crop = self.shot_img.copy(int(s.x() * d), int(s.y() * d), int(s.width() * d), int(s.height() * d))
+        s = self.sel
+        crop = self.shot_img.copy(self._src(s))
         self.chart_requested.emit(crop)  # без пометок: цифры под размытием не распознать
+        self.close()
+
+    def scroll_shot(self):
+        """Длинный снимок: рамка остаётся на экране, а страницу под ней прокручивает пользователь."""
+        self.scroll_requested.emit(QRect(self.mapToGlobal(self.sel.topLeft()), self.sel.size()))
         self.close()
 
     def share(self):
@@ -2329,7 +2630,11 @@ class Overlay(QWidget):
         size = QSize(round(img.width() / self.dpr), round(img.height() / self.dpr))
         top_left = self.mapToGlobal(self.sel.topLeft()) - QPoint((size.width() - self.sel.width()) // 2,
                                                                   (size.height() - self.sel.height()) // 2)
-        self.pinned.emit(img, QRect(top_left, size), self.dpr)
+        room = (self.screen() or QGuiApplication.primaryScreen()).availableGeometry()
+        if size.width() > room.width() or size.height() > room.height():  # длинный снимок уменьшаем до экрана
+            size = size.scaled(room.size() * 0.92, Qt.AspectRatioMode.KeepAspectRatio)
+            top_left = room.center() - QPoint(size.width() // 2, size.height() // 2)
+        self.pinned.emit(img, QRect(top_left, size), img.width() / max(1, size.width()))
         self.result.emit(self._done_msg("Закреплено на экране"), "")
         self.close()
 
@@ -2343,14 +2648,13 @@ class Overlay(QWidget):
 
     def render_image(self) -> QImage:
         s, d = self.sel, self.dpr
-        img = self.shot.toImage().copy(int(s.x() * d), int(s.y() * d), int(s.width() * d), int(s.height() * d))
+        img = self.shot_img.copy(self._src(s))
         img = img.convertToFormat(QImage.Format.Format_ARGB32)
         img.setDevicePixelRatio(1.0)
         p = QPainter(img)
         p.scale(d, d)
         p.translate(-s.x(), -s.y())
-        for a in self.anns:
-            draw_ann(p, a, self.shot_img, d)
+        draw_anns(p, self.anns, self.shot_img, d, s)
         p.end()
         return img
 
@@ -2378,7 +2682,7 @@ class Overlay(QWidget):
             return
         log.warning("не удалось сохранить снимок в %s", Path(path).parent)
         self.notice = f"Не удалось сохранить в «{Path(path).parent.name}». Выберите другую папку или скопируйте снимок"
-        self.show()
+        self.window().show()
         self._place_toolbar()
         self.activateWindow()
         self.update()
@@ -2386,16 +2690,13 @@ class Overlay(QWidget):
     def ocr(self):
         self._commit_text()
         self._finish_scan()
-        text = ocr_image(self.render_image())
-        if text is None:
+        text, codes = read_image(self.render_image())
+        if text is None and not codes:
             self.result.emit("Не удалось распознать текст", "")
-            self.close()
-            return
-        text = text.strip()
-        if text:
-            QGuiApplication.clipboard().setText(text)
-            self.result.emit(f"Текст скопирован ({len(text)} симв.)", save_text_history(text))
-            self.text_ready.emit(text)
+        elif text or codes:
+            msg, path = deliver_text(text, codes)
+            self.result.emit(msg, path)
+            self.text_ready.emit(text or "", codes)
         else:
             self.result.emit("Текст не найден", "")
         self.close()
@@ -2409,13 +2710,13 @@ class Overlay(QWidget):
         ready = make_dir(prefs.quick_dir)
         path = str((Path(prefs.quick_dir) if ready else Path.home() / "Pictures") / name)
         if prefs.ask or not ready:  # папка из настроек недоступна (отключён диск): спрашиваем, куда сохранить
-            self.hide()
+            self.window().hide()
             self._hide_panels()
             filters = ";;".join(f"{l} (*.{e})" for l, e, _ in FORMATS.values())
             path, chosen = QFileDialog.getSaveFileName(None, "Сохранить скриншот", path, filters,
                                                        f"{label} (*.{ext})")
             if not path:
-                self.show()
+                self.window().show()
                 self._place_toolbar()
                 self.activateWindow()
                 return
@@ -2432,6 +2733,346 @@ class Overlay(QWidget):
         self.rail.close()
         self.done.emit()
         super().closeEvent(e)
+
+
+class EditorHost(QWidget):
+    """Готовая картинка в редакторе: затемнённый экран, на нём картинка. Большая уменьшается, длинная прокручивается."""
+    MAX_SIDE = 30_000  # длиннее Qt не рисует
+
+    def __init__(self, img: QImage, screen):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+                         | Qt.WindowType.Tool)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
+        full, free = screen.geometry(), screen.availableGeometry()
+        self.setGeometry(full)
+        if max(img.width(), img.height()) > self.MAX_SIDE:
+            img = img.scaled(self.MAX_SIDE, self.MAX_SIDE, Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+        # вокруг картинки место для боковой панели слева и нижней под ней
+        room = QRect(free.topLeft() - full.topLeft(), free.size()).adjusted(100, 14, -100, -74)
+        d = max(screen.devicePixelRatio(), img.width() / room.width())
+        tall = img.height() / room.height()
+        if d < tall <= d * 1.6:  # немного не влезла по высоте: уменьшаем, иначе прокрутка
+            d = tall
+        size = QSize(max(1, math.ceil(img.width() / d - 0.01)), max(1, math.ceil(img.height() / d - 0.01)))
+        shot = QPixmap.fromImage(img)
+        shot.setDevicePixelRatio(d)
+        ov = self.overlay = Overlay(shot, QRect(QPoint(0, 0), size))
+        ov.setWindowFlags(Qt.WindowType.Widget)
+        ov.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.scroll = QScrollArea(self)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setStyleSheet(
+            "QScrollArea{background:transparent;}"
+            "QScrollBar:vertical{background:transparent;width:12px;margin:0;}"
+            "QScrollBar::handle:vertical{background:rgba(255,255,255,0.45);border-radius:4px;min-height:36px;margin:2px;}"
+            "QScrollBar::add-line,QScrollBar::sub-line{height:0;}"
+            "QScrollBar::add-page,QScrollBar::sub-page{background:transparent;}")
+        self.scroll.viewport().setAutoFillBackground(False)
+        self.scroll.setWidget(ov)
+        long = size.height() > room.height()
+        if not long:
+            self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        view = QSize(size.width() + (12 if long else 0), min(size.height(), room.height()))
+        self.scroll.setGeometry(QRect(room.center() - QPoint(view.width() // 2, view.height() // 2), view))
+        ov.host = self
+        ov.sel = ov.rect()
+        ov.done.connect(self.close)
+        self.scroll.verticalScrollBar().valueChanged.connect(self._scrolled)
+
+    def _scrolled(self, *_):
+        ov = self.overlay
+        ov.update()
+        if ov.toolbar.isVisible():
+            ov._place_toolbar()
+
+    def start(self):
+        """Окно показано: ставим панели и, если так настроено, ищем конфиденциальное."""
+        self.overlay.setFocus()
+        self.overlay._place_toolbar()
+        self.overlay._scan.start(30)
+
+    def paintEvent(self, _):
+        QPainter(self).fillRect(self.rect(), QColor(0, 0, 0, 165))
+
+
+class Stitcher:
+    """Склейка длинного снимка из кадров одной и той же области, под которой прокручивают страницу.
+
+    Кадр сводится к строкам по 64 серых точки в четырёх полосах. Одинаковые строки двух кадров голосуют за сдвиг,
+    поэтому анимация, боковое меню и закреплённая шапка не мешают: они голосуют за ноль или не голосуют вовсе."""
+    COLS, BANDS = 64, 4
+    MAX_H, MAX_PX = EditorHost.MAX_SIDE, 60_000_000
+
+    def __init__(self, scrollbar=20):
+        self.scrollbar = scrollbar  # справа полоса прокрутки: она едет сама по себе, в сравнении не участвует
+        self.canvas = None
+        self.prev, self.pos, self.end, self.full = None, 0, 0, False
+        self.heads = collections.Counter()  # какой высоты шапка получалась в прошлых кадрах
+
+    def _rows(self, img):
+        """По полосам: список строк, строка: 16 байт яркости."""
+        g = img.scaled(self.COLS, img.height(), Qt.AspectRatioMode.IgnoreAspectRatio,
+                       Qt.TransformationMode.SmoothTransformation).convertToFormat(QImage.Format.Format_Grayscale8)
+        bits = g.constBits()
+        bits.setsize(g.sizeInBytes())
+        raw, step, w = bytes(bits), g.bytesPerLine(), self.COLS // self.BANDS
+        last = self.COLS - min(w - 4, math.ceil(self.COLS * self.scrollbar / max(1, img.width())))
+        return [[raw[y * step + x:y * step + min(x + w, last)] for y in range(g.height())]
+                for x in range(0, self.COLS, w)]
+
+    @staticmethod
+    def _close(a, b):
+        return a == b or max(abs(x - y) for x, y in zip(a, b)) <= 4
+
+    @staticmethod
+    def _votes(prev, new):
+        """Точное совпадение строк, которые в каждом кадре встречаются один раз."""
+        votes, fixed = collections.Counter(), 0
+        for p, q in zip(prev, new):
+            cp, cq = collections.Counter(p), collections.Counter(q)
+            where = {r: i for i, r in enumerate(p) if cp[r] == 1}
+            for i, r in enumerate(q):
+                if cq[r] == 1 and r in where:
+                    if where[r] == i:
+                        fixed += 1
+                    else:
+                        votes[where[r] - i] += 1
+        return votes, fixed
+
+    def _soft_votes(self, prev, new):
+        """Запасной путь: при дробной прокрутке сглаживание букв чуть меняется, точных совпадений нет."""
+        votes, asked = collections.Counter(), 0
+        for p, q in zip(prev, new):
+            by_mean = collections.defaultdict(list)
+            for i, r in enumerate(p):
+                if max(r) - min(r) > 24:
+                    by_mean[sum(r) // len(r)].append(i)
+            rows = [i for i, r in enumerate(q) if max(r) - min(r) > 24]
+            for i in rows[::max(1, len(rows) // 60)]:
+                m, asked = sum(q[i]) // len(q[i]), asked + 1
+                hits = [j for k in range(m - 2, m + 3) for j in by_mean.get(k, ()) if self._close(p[j], q[i])]
+                if len(hits) <= 6:  # строка, похожая на всё подряд, ничего не доказывает
+                    votes.update(j - i for j in hits)
+        return votes, asked
+
+    def _shift(self, prev, new):
+        """Сдвиг содержимого между кадрами: 0, если кадр не изменился, None, если общего места не нашлось."""
+        if prev == new:
+            return 0
+        votes, fixed = self._votes(prev, new)
+        if votes:
+            dy, n = votes.most_common(1)[0]
+            if n >= 8 and n >= 0.3 * sum(votes.values()):
+                return dy
+        if fixed >= 8 and fixed > 4 * sum(votes.values()):
+            return 0
+        votes, asked = self._soft_votes(prev, new)
+        still = votes.pop(0, 0)
+        if votes:
+            dy, n = votes.most_common(1)[0]
+            rival = max((v for d, v in votes.items() if abs(d - dy) > 3), default=0)
+            if n >= max(10, 0.3 * asked) and n > 2 * rival and n > still:
+                return dy
+        return 0 if still >= max(10, 0.5 * asked) else None
+
+    def _header(self, prev, new, dy):
+        """Сколько строк сверху не прокрутилось (закреплённая шапка). Лишнего лучше прихватить: эти строки страницы
+        уже есть в снимке из прошлых кадров, а вот кусок шапки посреди снимка был бы заметен."""
+        n, head = len(new[0]), None
+        for p, q in zip(prev, new):
+            run = []
+            for i in range(max(0, -dy), min(n, n - dy)):
+                if max(q[i]) - min(q[i]) <= 24:
+                    continue  # пустая строка ничего не доказывает
+                run.append((i, self._close(q[i], p[i + dy]) and not self._close(q[i], p[i])))
+                if len(run) > 12:
+                    run.pop(0)
+                if len(run) == 12 and run[0][1] and sum(ok for _i, ok in run) >= 9:
+                    head = run[0][0] if head is None else min(head, run[0][0])
+                    break
+        if head is not None:
+            self.heads[head] += 1
+        # сквозь полупрозрачную шапку видна прокрутка, и отдельный кадр может её не заметить: сверяемся с обычной высотой
+        usual, times = self.heads.most_common(1)[0] if self.heads else (0, 0)
+        return min(max(head or 0, usual if times > 2 or head is None else 0), max(0, n - abs(dy)))
+
+    def add(self, img) -> str:
+        """Новый кадр: "new" дополнил снимок, "same" ничего нового, "lost" не совпал с прошлым, "full" предел длины."""
+        img = img.convertToFormat(QImage.Format.Format_RGB32)
+        img.setDevicePixelRatio(1.0)
+        rows = self._rows(img)
+        if self.canvas is None:
+            self.canvas, self.prev, self.end = img.copy(), rows, img.height()
+            return "new"
+        if img.width() != self.canvas.width() or len(rows[0]) != len(self.prev[0]):
+            return "lost"
+        dy = self._shift(self.prev, rows)
+        if dy is None:
+            return "lost"
+        if dy == 0:
+            return "same"
+        head = self._header(self.prev, rows, dy)
+        self.prev, self.pos = rows, self.pos + dy
+        end = self.pos + img.height()
+        if end <= self.end:
+            return "same"  # вернулись назад: это место уже снято
+        limit = min(self.MAX_H, self.MAX_PX // img.width())
+        if end > limit:
+            self.full = True
+            return "full"
+        if end > self.canvas.height():
+            grown = QImage(img.width(), min(limit, max(end, self.canvas.height() * 2)), QImage.Format.Format_RGB32)
+            p = QPainter(grown)
+            p.drawImage(0, 0, self.canvas, 0, 0, img.width(), self.end)
+            p.end()
+            self.canvas = grown
+        p = QPainter(self.canvas)  # кадр целиком, кроме шапки: он закрывает и нижнюю панель прошлого кадра
+        p.drawImage(0, self.pos + head, img, 0, head, img.width(), img.height() - head)
+        p.end()
+        self.end = end
+        return "new"
+
+    def result(self):
+        return self.canvas.copy(0, 0, self.canvas.width(), self.end)
+
+
+class ScrollFrame(QWidget):
+    """Рамка вокруг снимаемой области. Мышь её не замечает: прокрутка попадает в страницу под ней."""
+
+    def __init__(self, rect):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+                         | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus
+                         | Qt.WindowType.WindowTransparentForInput)
+        for attr in (Qt.WidgetAttribute.WA_TranslucentBackground, Qt.WidgetAttribute.WA_ShowWithoutActivating,
+                     Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, Qt.WidgetAttribute.WA_DeleteOnClose):
+            self.setAttribute(attr)
+        self.setGeometry(rect.adjusted(-4, -4, 4, 4))
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setPen(QPen(QColor(BRAND_B), 2))
+        p.drawRect(QRectF(self.rect()).adjusted(1, 1, -1, -1))
+
+
+class ScrollPanel(Toolbar):
+    """Подсказка и кнопки рядом с рамкой."""
+
+    def __init__(self):
+        super().__init__()
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(16, 7, 10, 7)
+        lay.setSpacing(8)
+        self.label = Muted("", 13)
+        self.label.setMinimumWidth(330)
+        self.done_btn = Btn("check", "Готово", "Закончить и открыть снимок в редакторе", True, 36)
+        self.stop_btn = Btn("close", tip="Отменить", size=34)
+        for w in (self.label, self.done_btn, self.stop_btn):
+            lay.addWidget(w)
+        self.say("Прокручивайте страницу вниз, не спеша")
+
+    def say(self, text):
+        if self.label.text() != text:
+            self.label.setText(text)
+
+
+class ScrollCapture(QObject):
+    """Длинный снимок: пока пользователь прокручивает страницу, снимает область под рамкой и склеивает кадры."""
+    finished = pyqtSignal(QImage)  # пустая картинка: отменили
+
+    def __init__(self, screen, rect, grab=None):
+        super().__init__()
+        self.screen, area = screen, screen.availableGeometry()
+        self.panel = ScrollPanel()
+        self.panel.adjustSize()
+        w, h = self.panel.width(), self.panel.height()
+        rect = rect.intersected(screen.geometry())
+        x = max(area.left() + 8, min(rect.center().x() - w // 2, area.right() - w - 8))
+        if rect.bottom() + 12 + h <= area.bottom():
+            y = rect.bottom() + 12
+        elif rect.top() - 12 - h >= area.top():
+            y = rect.top() - 12 - h
+        else:  # рамка почти во весь экран: укорачиваем снизу, иначе панель попала бы в снимок
+            y = area.bottom() - h - 6
+            rect.setBottom(y - 10)
+        self.rect = rect
+        self.panel.move(x, y)
+        self.frame = ScrollFrame(rect)
+        self.stitch = Stitcher(round(20 * screen.devicePixelRatio()))
+        self._grab = grab or self._grab_screen
+        self._over = False
+        self.panel.done_btn.clicked.connect(self.finish)
+        self.panel.stop_btn.clicked.connect(self.cancel)
+        self.timer = QTimer(self, interval=70)
+        self.timer.timeout.connect(self.tick)
+
+    def _grab_screen(self):
+        r = self.rect.translated(-self.screen.geometry().topLeft())
+        return self.screen.grabWindow(0, r.x(), r.y(), r.width(), r.height()).toImage()
+
+    def start(self):
+        for w in (self.frame, self.panel):
+            w.show()
+            mac_prepare_window(w, w.geometry(), level=1002)
+        self.timer.start()
+
+    def tick(self):
+        img = self._grab()
+        if img.isNull():
+            self.panel.say("Не удалось снять экран")
+            return
+        state = self.stitch.add(img)
+        if state == "full":
+            self.finish()
+        elif state == "lost":
+            self.panel.say("Слишком быстро: прокрутите немного назад")
+        elif self.stitch.end > img.height():
+            self.panel.say(f"Снято {self.stitch.end} px. Прокручивайте дальше")
+
+    def finish(self):
+        if self._over:
+            return
+        if not self.stitch.full:
+            self.tick()  # последнее положение страницы
+            if self._over:
+                return
+        self._close(self.stitch.result() if self.stitch.canvas is not None else QImage())
+
+    def cancel(self):
+        if not self._over:
+            self._close(QImage())
+
+    def _close(self, img):
+        self._over = True
+        self.timer.stop()
+        self.frame.close()
+        self.panel.close()
+        self.finished.emit(img)
+
+
+def load_image(path) -> QImage:
+    """Картинка из файла с учётом поворота камеры."""
+    reader = QImageReader(str(path))
+    reader.setAutoTransform(True)
+    return reader.read()
+
+
+IMAGE_FILES = "Изображения (*.png *.jpg *.jpeg *.heic *.tif *.tiff *.bmp *.webp)"
+
+
+def clipboard_image() -> QImage:
+    """Картинка из буфера. Скопированный в Finder файл открываем сам: вместо него в буфере лежит только значок."""
+    mime = QGuiApplication.clipboard().mimeData()
+    for url in mime.urls() if mime is not None else []:
+        img = load_image(url.toLocalFile()) if url.isLocalFile() else QImage()
+        if not img.isNull():
+            return img
+    return QGuiApplication.clipboard().image()
 
 
 def make_icon():
@@ -2531,6 +3172,20 @@ def mac_set_frame(widget, geo: QRect):
         log.warning("не удалось поставить окно: %s", ex)
 
 
+def mac_frame(widget):
+    """Где окно стоит на самом деле, в координатах Qt; None, если узнать не у кого."""
+    if not is_cocoa():
+        return None
+    try:
+        import objc
+        from AppKit import NSScreen
+        f = objc.objc_object(c_void_p=int(widget.winId())).window().frame()
+        top = NSScreen.screens()[0].frame().size.height
+        return QRect(int(f.origin.x), int(top - f.origin.y - f.size.height), int(f.size.width), int(f.size.height))
+    except Exception:
+        return None
+
+
 def mac_has_screen_access():
     if not is_cocoa():
         return True
@@ -2598,6 +3253,17 @@ def load_index():
         return {}
 
 
+def trash(path) -> bool:
+    """Удаление по команде пользователя: в Корзину, чтобы можно было вернуть."""
+    if not Path(path).exists():
+        return True
+    ok = QFile.moveToTrash(str(path))
+    ok = ok[0] if isinstance(ok, tuple) else ok
+    if not ok:
+        log.warning("не удалось переместить в Корзину: %s", path)
+    return ok
+
+
 def clean_index():
     """Текст удалённых снимков на диске не остаётся."""
     index = load_index()
@@ -2621,24 +3287,29 @@ def read_text_file(path, limit=100_000):
         return ""
 
 
-def _png_data(img: QImage):
-    from Foundation import NSData
-    ba = QByteArray()
-    buf = QBuffer(ba)
-    buf.open(QIODevice.OpenModeFlag.WriteOnly)
-    img.save(buf, "PNG")
-    return NSData.dataWithBytes_length_(bytes(ba), len(ba))
+def _cg_image(img: QImage):
+    """QImage -> CGImage копией пикселей: без сжатия в PNG и обратно, поэтому быстрее и годится для фонового потока."""
+    import Quartz
+    img = img.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    bits = img.constBits()
+    bits.setsize(img.sizeInBytes())
+    raw = bytes(bits)
+    return Quartz.CGImageCreate(
+        img.width(), img.height(), 8, 32, img.bytesPerLine(), Quartz.CGColorSpaceCreateWithName(Quartz.kCGColorSpaceSRGB),
+        Quartz.kCGImageAlphaPremultipliedFirst | Quartz.kCGBitmapByteOrder32Little,
+        Quartz.CGDataProviderCreateWithCFData(raw), None, False, Quartz.kCGRenderingIntentDefault)
 
 
-def find_faces(img: QImage):
+def find_faces(cg):
     """Лица на картинке (системный Vision): рамки в долях картинки, начало слева сверху."""
     import Vision
-    req = Vision.VNDetectFaceRectanglesRequest.alloc().init()
-    _perform(Vision.VNImageRequestHandler.alloc().initWithData_options_(_png_data(img), {}), req)
     out = []
-    for r in req.results() or []:
-        b = r.boundingBox()
-        out.append((b.origin.x, 1 - b.origin.y - b.size.height, b.size.width, b.size.height))
+    for part, top, k, *_ in _tiles(cg):
+        req = Vision.VNDetectFaceRectanglesRequest.alloc().init()
+        _perform(_handler(part), req)
+        for r in req.results() or []:
+            b = r.boundingBox()
+            out.append((b.origin.x, top + k * (1 - b.origin.y - b.size.height), b.size.width, k * b.size.height))
     return out
 
 
@@ -2657,8 +3328,53 @@ class ScanError(Exception):
         self.boxes = boxes
 
 
-def _recognize(img: QImage):
-    return _recognize_data(_png_data(img))
+TILE, TILE_OVER = 3000, 240  # высокую картинку Vision ужимает целиком, и мелкий текст пропадает: режем на части
+
+
+def _tiles(cg):
+    """Куски картинки: (кусок, верх и высота в долях картинки, границы строк, за которые он отвечает)."""
+    import Quartz
+    w, h = Quartz.CGImageGetWidth(cg), Quartz.CGImageGetHeight(cg)
+    if h <= max(TILE * 1.4, w * 1.5):
+        return [(cg, 0.0, 1.0, -1.0, 2.0)]
+    out, y = [], 0
+    while True:
+        end = min(h, y + TILE)
+        part = Quartz.CGImageCreateWithImageInRect(cg, ((0, y), (w, end - y)))
+        out.append((part, y / h, (end - y) / h, -1.0 if y == 0 else (y + TILE_OVER / 2) / h,
+                    2.0 if end == h else (end - TILE_OVER / 2) / h))
+        if end == h:
+            return out
+        y = end - TILE_OVER
+
+
+def _handler(cg):
+    import Vision
+    return Vision.VNImageRequestHandler.alloc().initWithCGImage_options_(cg, {})
+
+
+def _read_lines(cg):
+    """Строки со всей картинки: (объект строки, верх и высота куска, на котором она найдена)."""
+    import Quartz
+    out, seen = [], []
+    near = 14 / max(1, Quartz.CGImageGetHeight(cg))  # на стыке рамка одной строки в двух кусках чуть разная
+    tiles = _tiles(cg)
+    for part, top, k, lo, hi in tiles:
+        fresh = []
+        for c in _recognize_with(_handler(part)):
+            if len(tiles) > 1:
+                obs = c.boundingBoxForRange_error_((0, len(c.string())), None)[0]
+                if obs is not None:
+                    b = obs.boundingBox()
+                    y, x0, x1 = top + k * (1 - b.origin.y - b.size.height / 2), b.origin.x, b.origin.x + b.size.width
+                    if not lo - near <= y < hi + near:
+                        continue  # строка из общей полосы: её отдаст соседний кусок
+                    if any(abs(y - y2) < near and min(x1, b2) > max(x0, a2) for y2, a2, b2 in seen):
+                        continue
+                    fresh.append((y, x0, x1))
+            out.append((c, top, k))
+        seen = fresh
+    return out
 
 
 def ocr_file_text(path):
@@ -2666,21 +3382,32 @@ def ocr_file_text(path):
     вызывать из фонового потока (индексация библиотеки), пока основной поток сохраняет картинки.
     None: распознать не удалось (в индекс такое не пишем, чтобы попробовать снова)."""
     try:
+        import Quartz
         from Foundation import NSData
         data = NSData.dataWithContentsOfFile_(str(path))
-        return "\n".join(c.string() for c in _recognize_data(data)) if data else ""
+        if not data:
+            return ""
+        source = Quartz.CGImageSourceCreateWithData(data, None)
+        cg = Quartz.CGImageSourceCreateImageAtIndex(source, 0, None) if source else None
+        if cg is not None and len(_tiles(cg)) > 1:
+            return "\n".join(c.string() for c, _t, _k in _read_lines(cg))
+        return "\n".join(c.string() for c in _recognize_data(data))
     except Exception as ex:
         log.warning("не удалось распознать файл %s: %s", path, ex)
         return None
 
 
 def _recognize_data(data):
+    import Vision
+    return _recognize_with(Vision.VNImageRequestHandler.alloc().initWithData_options_(data, {}))
+
+
+def _recognize_with(handler):
     """Строки текста (VNRecognizedText), сверху вниз. Системный Vision, macOS 10.15+, без внешних сервисов."""
     import Vision
     req = Vision.VNRecognizeTextRequest.alloc().init()
     req.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
     req.setRecognitionLanguages_(["ru-RU", "en-US"])
-    handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(data, {})
     _perform(handler, req)
     items = [(r.boundingBox(), r) for r in req.results() or []]
     return [c for r in reading_order(items) for c in r.topCandidates_(1)[:1]]
@@ -2702,10 +3429,47 @@ def reading_order(items):
 def ocr_image(img: QImage):
     """Текст на картинке ("" если его нет) или None, если распознавание не сработало."""
     try:
-        return "\n".join(c.string() for c in _recognize(img))
+        return "\n".join(c.string() for c, _t, _k in _read_lines(_cg_image(img)))
     except Exception:
         log.exception("распознавание текста не сработало")
         return None
+
+
+def find_codes(img: QImage):
+    """Содержимое QR-кодов на картинке, без повторов."""
+    try:
+        import Vision
+        out = []
+        for part, *_ in _tiles(_cg_image(img)):
+            req = Vision.VNDetectBarcodesRequest.alloc().init()
+            req.setSymbologies_([Vision.VNBarcodeSymbologyQR, Vision.VNBarcodeSymbologyMicroQR])
+            _perform(_handler(part), req)
+            found = sorted(req.results() or [], key=lambda r: (-r.boundingBox().origin.y, r.boundingBox().origin.x))
+            out += [str(r.payloadStringValue()).strip() for r in found if r.payloadStringValue()]
+        return [c for c in dict.fromkeys(out) if c]
+    except Exception:
+        log.exception("поиск QR-кодов не сработал")
+        return []
+
+
+def read_image(img: QImage):
+    """Текст (None, если распознавание сорвалось) и содержимое QR-кодов."""
+    text = ocr_image(img)
+    return (text.strip() if text is not None else None), find_codes(img)
+
+
+def is_link(text):
+    url = QUrl(text, QUrl.ParsingMode.StrictMode)
+    return url.isValid() and url.scheme().lower() in ("http", "https") and bool(url.host())
+
+
+def deliver_text(text, codes):
+    """Кладёт распознанное в буфер (текст, а если его нет, то содержимое QR-кода) и в историю."""
+    QGuiApplication.clipboard().setText(text or "\n".join(codes))
+    path = save_text_history("\n".join([text] * bool(text) + codes))
+    if not text:
+        return "QR-код скопирован", path
+    return f"Текст скопирован ({len(text)} симв.)" + (", есть QR-код" if codes else ""), path
 
 
 DATE_LIKE = re.compile(r"\d{1,2}[./]\d{1,2}[./]\d{2,4}|\d{4}-\d{1,2}-\d{1,2}")
@@ -2720,7 +3484,22 @@ def _phone_ok(text, m):
     digits = re.sub(r"\D", "", t)
     if not 10 <= len(digits) <= 15 or DATE_LIKE.search(t) or IPV4.fullmatch(t.strip()):
         return False  # дата, время и IP-адрес телефоном не считаются
+    if t.isdigit() and len(digits) >= 13:
+        return False  # длинный номер заказа или отметка времени
+    if re.fullmatch(r"\d{1,3}(?:\s\d{3})+", t):
+        return False  # сумма с разрядами: «1 234 567 890»
     return text[m.end():m.end() + 1] != ":"  # «21.10.2026 15:30» — это время, а не номер
+
+
+def _card_ok(text, m):
+    """Сплошной номер должен сойтись по контрольной сумме. Записанный группами закрываем в любом случае:
+    распознавание могло ошибиться в цифре, а пропустить настоящую карту хуже, чем скрыть лишнее."""
+    t = m.group().strip()
+    if re.fullmatch(r"\d{4}([ -])\d{4}\1\d{4}\1\d{1,7}|\d{4}[ -]\d{6}[ -]\d{5}", t):
+        return True
+    nums = [int(ch) for ch in reversed(re.sub(r"\D", "", t))]
+    total = sum(nums[::2]) + sum(sum(divmod(n * 2, 10)) for n in nums[1::2])
+    return total > 0 and total % 10 == 0
 
 
 def _ip_ok(text, m):
@@ -2732,8 +3511,16 @@ def _domain_ok(text, m):
     return len(labels) >= 2 and labels[-1] in TLDS and not all(x.isdigit() for x in labels)
 
 
+# первое слово названий вида «слово-цифра», которые точно не имена хостов: модели, устройства, стандарты
+NOT_HOSTS = {"claude", "gpt", "chatgpt", "gemini", "gemma", "llama", "mistral", "qwen", "deepseek", "grok", "opus",
+             "sonnet", "haiku", "iphone", "ipad", "macbook", "airpods", "galaxy", "pixel", "python", "windows", "utf",
+             "iso", "sha", "rfc", "cve", "covid", "rtx", "gtx", "usb", "hdmi"}
+
+
 def _host_ok(text, m):
-    t = m.group()
+    t = m.group().lower()
+    if t.split("-")[0] in NOT_HOSTS or re.fullmatch(r"(?:us|eu|ap|sa|ca|me|af|ru)-[a-z]+-\d[a-z]?", t):
+        return False
     return len(t) >= 8 and any(ch.isdigit() for ch in t) and any(ch.isalpha() for ch in t)
 
 
@@ -2748,7 +3535,7 @@ def _aws_ok(text, m):
 SENSITIVE = [
     ("email", re.compile(r"[\w.+-]+\s?@\s?[\w-]+\.[\w.-]+"), ("",), None),  # OCR иногда вставляет пробел у @
     ("phone", re.compile(r"\+?\d[\d\s().-]{8,}\d"), (" ",), _phone_ok),
-    ("card", re.compile(r"\b(?:\d[ -]?){13,19}\b"), ("", " "), None),
+    ("card", re.compile(r"\b(?:\d[ -]?){13,19}\b"), ("", " "), _card_ok),
     ("token", re.compile(r"\b(?:(?:sk|pk)-[\w-]{16,}|gh[po]_\w{20,}|xox[bap]-[\w-]{10,}|AKIA[0-9A-Z]{16}|eyJ[\w-]{10,})"),
      ("",), None),
     ("token", re.compile(r"\b[A-Za-z0-9_\-]{32,}\b"), ("",), None),
@@ -2767,14 +3554,14 @@ SENSITIVE = [
 def _line_boxes(lines):
     """Для строк Vision: (текст, объект строки, рамка в долях картинки с началом слева сверху)."""
     out = []
-    for c in lines:
+    for c, top, k in lines:
         text = c.string()
         obs = c.boundingBoxForRange_error_((0, len(text)), None)[0]
         if obs is None or not text.strip():
             continue
         b = obs.boundingBox()
         out.append({"text": text, "obj": c, "x": b.origin.x, "w": b.size.width,
-                    "t": 1 - b.origin.y - b.size.height, "h": b.size.height})
+                    "t": top + k * (1 - b.origin.y - b.size.height), "h": k * b.size.height, "top": top, "k": k})
     return out
 
 
@@ -2821,7 +3608,8 @@ def find_sensitive(img: QImage, enabled=None):
         boxes.append(box)
 
     try:
-        for para in _paragraphs(_line_boxes(_recognize(img))):
+        cg = _cg_image(img)
+        for para in _paragraphs(_line_boxes(_read_lines(cg))):
             for kind, rx, joins, ok in SENSITIVE:
                 if kind not in enabled:
                     continue
@@ -2849,9 +3637,10 @@ def find_sensitive(img: QImage, enabled=None):
                             if obs is None:
                                 continue
                             bb = obs.boundingBox()
-                            add((bb.origin.x, 1 - bb.origin.y - bb.size.height, bb.size.width, bb.size.height))
+                            add((bb.origin.x, it["top"] + it["k"] * (1 - bb.origin.y - bb.size.height),
+                                 bb.size.width, it["k"] * bb.size.height))
         if "face" in enabled:
-            for x, y, w, h in find_faces(img):  # рамка чуть шире лица: волосы и подбородок тоже закрываются
+            for x, y, w, h in find_faces(cg):  # рамка чуть шире лица: волосы и подбородок тоже закрываются
                 add((max(0.0, x - w * 0.12), max(0.0, y - h * 0.15), min(1.0, w * 1.24), min(1.0, h * 1.3)))
     except Exception as ex:
         log.exception("поиск конфиденциального не сработал")
@@ -2875,23 +3664,32 @@ def hide_boxes(img: QImage, boxes) -> QImage:
     return out
 
 
-def notch_info(screen):
-    """(есть_вырез, ширина, высота) в логических точках. Без выреза: тонкая полоска по центру."""
-    if sys.platform == "darwin":
-        try:
-            from AppKit import NSScreen
-            g = screen.geometry()
-            for ns in NSScreen.screens():
-                f = ns.frame()
-                if int(f.size.width) == g.width() and int(f.size.height) == g.height():
-                    top = ns.safeAreaInsets().top
-                    if top > 0:
-                        left, right = ns.auxiliaryTopLeftArea(), ns.auxiliaryTopRightArea()
-                        return True, int(f.size.width - left.size.width - right.size.width), int(top)
-                    break
-        except Exception:
-            pass
-    return False, 200, 6
+def ns_screens():
+    """Экраны по данным macOS: [(место в координатах Qt, высота выреза, ширина выреза)], первый с меню-баром.
+    Qt при подключении и отключении монитора узнаёт о новых координатах позже, поэтому место выреза берём не у него."""
+    if not is_cocoa():
+        return []
+    try:
+        from AppKit import NSScreen
+        out, screens = [], NSScreen.screens()
+        for ns in screens:
+            f, top = ns.frame(), ns.safeAreaInsets().top
+            y = screens[0].frame().size.height - f.origin.y - f.size.height  # у macOS ось вверх, у Qt вниз
+            cut = f.size.width - ns.auxiliaryTopLeftArea().size.width - ns.auxiliaryTopRightArea().size.width if top > 0 else 0
+            out.append((QRect(int(f.origin.x), int(y), int(f.size.width), int(f.size.height)), int(top), int(cut)))
+        return out
+    except Exception as ex:
+        log.warning("список экранов недоступен: %s", ex)
+        return []
+
+
+def notch_place():
+    """Где стоять панели: (место экрана, (есть вырез, ширина, высота)). Без выреза: тонкая полоска по центру."""
+    screens = ns_screens()
+    for geo, top, cut in screens:
+        if top > 0:
+            return geo, (True, cut, top)
+    return screens[0][0] if screens else QGuiApplication.primaryScreen().geometry(), (False, 200, 6)
 
 
 def set_login_item(on: bool):
@@ -3246,12 +4044,13 @@ class Thumb(QWidget):
     def contextMenuEvent(self, e):
         entries = [("copy", "Копировать", lambda: self.panel.copy_path(self.path))]
         if not self.pm.isNull():
+            entries.append(("pen", "Открыть в редакторе", lambda: self.panel.edit_path(self.path)))
             entries.append(("ocr", "Распознать текст", lambda: self.panel.ocr_path(self.path)))
             entries.append(("chart", "Построить график", lambda: self.panel.chart_path(self.path)))
         entries += [("open", "Открыть", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(self.path))),
                     ("folder", "Показать в Finder", lambda: subprocess.run(["open", "-R", self.path])),
                     None,
-                    ("trash", "Удалить" if self.kind == "history" else "Убрать с полки",
+                    ("trash", "В Корзину" if self.kind == "history" else "Убрать с полки",
                      lambda: self.panel.discard(self), True)]
         menu = PopupMenu(entries)
         self.panel.busy += 1  # пока меню открыто, панель не сворачивается
@@ -3288,6 +4087,9 @@ class NotchPanel(QWidget):
         self.leave_timer.timeout.connect(self._leave)
         self.toast_timer = QTimer(self, singleShot=True, interval=2200)
         self.toast_timer.timeout.connect(self._toast_done)
+        self._settle_left: list[int] = []
+        self._settle_timer = QTimer(self, singleShot=True)
+        self._settle_timer.timeout.connect(self._settle)
         self._build()
         self.reposition()
 
@@ -3314,10 +4116,8 @@ class NotchPanel(QWidget):
             b.clicked.connect(lambda _=False, k=key: self._run(k))
             self.btns.append(b)
         self.gear = Btn("gear", tip="Настройки", panel=True)
-        self.quit_btn = Btn("power", tip="Выйти из Shotter", panel=True)
-        self.quit_btn.hover_color = "#ff453a"
         self.lib_btn = Btn("library", tip="Библиотека снимков", panel=True)
-        for b, key in ((self.gear, "settings"), (self.quit_btn, "quit"), (self.lib_btn, "library")):
+        for b, key in ((self.gear, "settings"), (self.lib_btn, "library")):
             b.free()
             b.setParent(self)
             b.clicked.connect(lambda _=False, k=key: self._run(k))
@@ -3326,7 +4126,7 @@ class NotchPanel(QWidget):
         self.toast_pic = QLabel(self)
         self.toast_pic.setFixedSize(70, 48)
         self.toast_txt = self._label("", "color:white;font-size:15px;font-weight:600;background:transparent;")
-        self.full_widgets = self.btns + [self.gear, self.quit_btn, self.lib_btn, self.hist_lbl, self.shelf_lbl]
+        self.full_widgets = self.btns + [self.gear, self.lib_btn, self.hist_lbl, self.shelf_lbl]
         self.toast_widgets = [self.toast_pic, self.toast_txt]
 
     def _layout_children(self):
@@ -3339,8 +4139,7 @@ class NotchPanel(QWidget):
         shelf_hdr = self.hist_y + 48 + 10
         self.shelf_y = shelf_hdr + 18
         self.gear.setGeometry(e + self.WIDTH - 16 - 30, hdr, 30, 22)
-        self.quit_btn.setGeometry(e + self.WIDTH - 16 - 30 - 6 - 30, hdr, 30, 22)
-        self.lib_btn.setGeometry(e + self.WIDTH - 16 - 30 - 6 - 30 - 6 - 30, hdr, 30, 22)
+        self.lib_btn.setGeometry(e + self.WIDTH - 16 - 30 - 6 - 30, hdr, 30, 22)
         self.hist_lbl.setGeometry(e + 16, hdr + 5, 200, 12)
         self.shelf_lbl.setGeometry(e + 16, shelf_hdr + 2, 200, 12)
         self.toast_pic.move(e + 16, top + 10)
@@ -3348,12 +4147,27 @@ class NotchPanel(QWidget):
 
     # ---- положение и размер ----
     def reposition(self):
-        scr = next((s for s in QGuiApplication.screens() if notch_info(s)[0]), QGuiApplication.primaryScreen())
-        self.notch = notch_info(scr)
-        self.geo = scr.geometry()
+        self.geo, self.notch = notch_place()
         self.top = self.notch[2] if self.notch[0] else 10
         self._layout_children()
         self._set_mode(self.mode, animate=False)
+
+    def screens_changed(self):
+        """Экран подключили, отключили или передвинули. macOS расставляет экраны и окна не сразу и в несколько приёмов,
+        поэтому место проверяется ещё несколько раз."""
+        self._settle_left = [150, 350, 1000, 2500]
+        self._settle_timer.start(0)
+
+    def _settle(self):
+        if self._settle_left:
+            self._settle_timer.start(self._settle_left.pop(0))
+        if self.anim.state() == QPropertyAnimation.State.Running and notch_place() == (self.geo, self.notch):
+            return  # панель раскрывается на своём месте: не дёргаем, следующая проверка уже назначена
+        real = mac_frame(self) if self.isVisible() else None
+        if notch_place() != (self.geo, self.notch) or (real is not None and real != self._target()):
+            log.info("панель выреза: экраны изменились, была %s", real and real.getRect())
+            self.reposition()
+            log.info("панель выреза: теперь %s", self._target().getRect())
 
     def _target(self):
         _, nw, nh = self.notch
@@ -3475,6 +4289,10 @@ class NotchPanel(QWidget):
             cb.setMimeData(mime)
         self.flash("Скопировано", path)
 
+    def edit_path(self, path):
+        self._set_mode("collapsed")
+        self.callbacks["edit_path"](path)
+
     def ocr_path(self, path):
         self._set_mode("collapsed")
         self.callbacks["ocr_path"](path)
@@ -3485,7 +4303,9 @@ class NotchPanel(QWidget):
 
     def discard(self, thumb):
         if thumb.kind == "history":
-            Path(thumb.path).unlink(missing_ok=True)
+            if not trash(thumb.path):
+                self.flash("Не удалось удалить")
+                return
             clean_index()
         elif thumb.path in self.shelf:
             self.shelf.remove(thumb.path)
@@ -3652,6 +4472,15 @@ class CarbonHotkeys:
         return errors
 
 
+def front_app():
+    """Приложение, в котором сейчас работает пользователь (не Shotter), или None."""
+    if not is_cocoa():
+        return None
+    from AppKit import NSWorkspace
+    a = NSWorkspace.sharedWorkspace().frontmostApplication()
+    return a if a is not None and a.processIdentifier() != os.getpid() else None
+
+
 def activate_app():
     """Приложение без значка в Dock иначе не выводит свои окна на передний план."""
     if is_cocoa():
@@ -3675,6 +4504,9 @@ class LibraryWindow(QWidget):
         self.resize(940, 660)
         self.index = load_index()
         self.thumbs, self._busy, self._done = {}, False, 0
+        self._todo = collections.deque()  # снимки, для которых ещё нет миниатюры
+        self._loader = QTimer(self, interval=0)
+        self._loader.timeout.connect(self._load_thumbs)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 18, 22, 16)
         lay.setSpacing(12)
@@ -3687,26 +4519,47 @@ class LibraryWindow(QWidget):
         self.search.textChanged.connect(self._filter)
         self.status = Muted("", 12)
         top.addWidget(self.search, 1)
+        self.kind, kinds = "", QButtonGroup(self)
+        for ext, label in (("", "Все"), (".png", "Снимки"), (".txt", "Тексты")):
+            b = QPushButton(label)
+            b.setCheckable(True)
+            b.setChecked(not ext)
+            b.clicked.connect(lambda _=False, x=ext: self._set_kind(x))
+            kinds.addButton(b)
+            top.addWidget(b)
         top.addWidget(self.status)
         lay.addLayout(top)
         self.list = QListWidget()
         self.list.setViewMode(QListWidget.ViewMode.IconMode)
         self.list.setIconSize(QSize(176, 116))
-        self.list.setGridSize(QSize(198, 158))
         self.list.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.list.setMovement(QListWidget.Movement.Static)
         self.list.setFrameShape(QFrame.Shape.NoFrame)
         self.list.setWordWrap(True)
-        self.list.setSpacing(6)
+        self.list.setSpacing(0)  # отступы внутри ячейки: заголовок дня должен занимать всю строку
         self.list.setStyleSheet(
             "QListWidget{background:transparent;border:none;outline:none;}"
             "QListWidget::item{border-radius:12px;padding:6px 4px;}"
             "QListWidget::item:selected{background:rgba(10,132,255,0.32);}"
-            "QListWidget::item:hover:!selected{background:rgba(128,128,128,0.16);}")
-        self.list.itemDoubleClicked.connect(lambda it: self._open(it.data(Qt.ItemDataRole.UserRole)))
+            "QListWidget::item:hover:!selected:enabled{background:rgba(128,128,128,0.16);}")
+        self.list.itemDoubleClicked.connect(lambda it: self._edit(it.data(Qt.ItemDataRole.UserRole)))
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._menu)
         lay.addWidget(self.list, 1)
+        self.hover_btn = Btn("copy", tip="Копировать", primary=True, size=30)  # появляется на снимке под курсором
+        self.hover_btn.setParent(self.list.viewport())
+        self.hover_btn.hide()
+        self.hover_btn.clicked.connect(self._copy_hovered)
+        self.edit_btn = Btn("pen", tip="Открыть в редакторе", primary=True, size=30)
+        self.edit_btn.setParent(self.list.viewport())
+        self.edit_btn.hide()
+        self.edit_btn.clicked.connect(lambda: self._edit(self._hovered))
+        self._hovered = None
+        self.list.setMouseTracking(True)
+        self.list.itemEntered.connect(self._hover)
+        self.list.viewportEntered.connect(lambda: self._hover(None))
+        self.list.verticalScrollBar().valueChanged.connect(lambda *_: self._hover(None))
+        self.list.viewport().installEventFilter(self)
         self.empty = QLabel()  # пустое состояние: вместо голого белого поля
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty.setStyleSheet("color:gray;font-size:14px;")
@@ -3714,7 +4567,10 @@ class LibraryWindow(QWidget):
         self.empty.hide()
         self.indexed.connect(self._on_indexed)
         QShortcut(QKeySequence("Return"), self, activated=lambda: self._copy(self._current()))
-        QShortcut(QKeySequence("Delete"), self, activated=lambda: self._delete(self._current()))
+        # клавиша ⌫ на маке: Backspace; только когда фокус на снимках, чтобы не мешать правке поиска
+        for key in ("Delete", "Backspace"):
+            QShortcut(QKeySequence(key), self.list, activated=lambda: self._delete(self._current()),
+                      context=Qt.ShortcutContext.WidgetShortcut)
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self.search.setFocus)
         style_window(self)
         fit_window(self)
@@ -3726,34 +4582,123 @@ class LibraryWindow(QWidget):
 
     def reload(self):
         self.list.clear()
+        self._todo.clear()
+        blank = QPixmap(176, 116)
+        blank.fill(QColor(128, 128, 128, 40))
+        self._hover(None)
+        day = None
         for f in recent_history(HISTORY_KEEP):
-            it = QListWidgetItem(QIcon(self._thumb(f)), self._caption(f))
+            if self._day(f) != day:
+                day = self._day(f)
+                self._add_header(day)
+            it = QListWidgetItem(QIcon(self.thumbs.get(f, blank)), self._caption(f))
+            if f not in self.thumbs:
+                self._todo.append((it, f))
             it.setData(Qt.ItemDataRole.UserRole, f)
             cap_font = QFont()
             cap_font.setPixelSize(11)
             it.setFont(cap_font)
             it.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
+            it.setSizeHint(QSize(198, 154))
             self.list.addItem(it)
         self._filter()
+        self._loader.start()
         self._start_index()
+
+    def _load_thumbs(self):
+        """Миниатюры порциями, новые первыми: окно открывается сразу и не зависает."""
+        until = time.monotonic() + 0.012
+        while self._todo and time.monotonic() < until:
+            it, path = self._todo.popleft()
+            if not sip.isdeleted(it):
+                it.setIcon(QIcon(self._thumb(path)))
+        if not self._todo:
+            self._loader.stop()
+
+    def closeEvent(self, e):
+        self._loader.stop()
+        self._todo.clear()
+        self.list.clear()
+        self.thumbs.clear()  # миниатюры на 200 снимков занимают десятки мегабайт: закрытому окну они не нужны
+        super().closeEvent(e)
+
+    @staticmethod
+    def _day(path):
+        m = re.search(r"_(\d{8})_", Path(path).name)
+        days = (datetime.now().date() - datetime.strptime(m.group(1), "%Y%m%d").date()).days if m else 2
+        return "Сегодня" if days <= 0 else "Вчера" if days == 1 else "Раньше"
+
+    def _add_header(self, text):
+        """Заголовок дня: строка на всю ширину, выбрать её нельзя."""
+        it = QListWidgetItem()
+        it.setFlags(Qt.ItemFlag.NoItemFlags)
+        it.setSizeHint(QSize(self._header_w(), 34))
+        self.list.addItem(it)
+        lbl = Muted(text, 13)
+        lbl.setContentsMargins(12, 0, 0, 0)
+        f = lbl.font()
+        f.setWeight(QFont.Weight.DemiBold)
+        lbl.setFont(f)
+        self.list.setItemWidget(it, lbl)
+
+    def _header_w(self):
+        return max(198, self.list.width() - 24)  # без ширины полосы прокрутки, чтобы её появление не меняло раскладку
+
+    def _set_kind(self, ext):
+        self.kind = ext
+        self._filter()
+
+    def eventFilter(self, obj, e):
+        if e.type() == QEvent.Type.Leave:
+            self._hover(None)
+        elif e.type() == QEvent.Type.Resize:
+            for i in range(self.list.count()):
+                it = self.list.item(i)
+                if it.data(Qt.ItemDataRole.UserRole) is None and it.sizeHint().width() != self._header_w():
+                    it.setSizeHint(QSize(self._header_w(), 34))
+        return super().eventFilter(obj, e)
+
+    def _hover(self, it):
+        path = it.data(Qt.ItemDataRole.UserRole) if it is not None else None
+        self._hovered = path
+        self.edit_btn.setVisible(path is not None and path.endswith(".png"))
+        if path is None:
+            self.hover_btn.hide()
+            return
+        r = self.list.visualItemRect(it)
+        self.hover_btn.kind = "copy"
+        self.hover_btn.move(r.center().x() + 88 - 30 - 5, r.top() + 12)
+        self.hover_btn.show()
+        self.hover_btn.raise_()
+        self.edit_btn.move(self.hover_btn.x() - 35, self.hover_btn.y())
+        self.edit_btn.raise_()
+
+    def _copy_hovered(self):
+        self._copy(self._hovered)
+        self.hover_btn.kind = "check"
+        self.hover_btn.update()
 
     @staticmethod
     def _caption(path):
         m = re.search(r"(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})", Path(path).name)
-        when = f"{m.group(3)}.{m.group(2)} {m.group(4)}:{m.group(5)}" if m else ""
+        when = f"{m.group(4)}:{m.group(5)}" if m else ""
+        if m and LibraryWindow._day(path) == "Раньше":
+            when = f"{m.group(3)}.{m.group(2)} {when}"
         return ("Текст · " if path.endswith(".txt") else "") + when
 
     def _thumb(self, path):
         pm = self.thumbs.get(path)
         if pm is None:
-            pm = QPixmap(176, 116)
+            d = self.devicePixelRatioF()
+            pm = QPixmap(round(176 * d), round(116 * d))
+            pm.setDevicePixelRatio(d)
             pm.fill(Qt.GlobalColor.transparent)
             p = QPainter(pm)
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             clip = QPainterPath()
             clip.addRoundedRect(QRectF(0, 0, 176, 116), 10, 10)
             p.setClipPath(clip)
-            p.fillRect(pm.rect(), QColor("#2c2c2e"))
+            p.fillRect(QRect(0, 0, 176, 116), QColor("#2c2c2e"))
             if path.endswith(".txt"):
                 f = p.font()
                 f.setPixelSize(12)
@@ -3766,8 +4711,9 @@ class LibraryWindow(QWidget):
             else:
                 img = QPixmap(path)
                 if not img.isNull():  # заполняем карточку, но от верхнего левого угла: там обычно текст
-                    img = img.scaled(176, 116, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    img = img.scaled(pm.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                                      Qt.TransformationMode.SmoothTransformation)
+                    img.setDevicePixelRatio(d)
                     p.drawPixmap(0, 0, img)
             p.setClipping(False)
             p.setBrush(Qt.BrushStyle.NoBrush)
@@ -3782,17 +4728,28 @@ class LibraryWindow(QWidget):
 
     def _filter(self, *_):
         q = self.search.text().strip().lower()
-        shown = 0
+        shown = total = 0
+        header = None  # заголовок дня виден, только если под ним что-то осталось
+        self._hover(None)
         for i in range(self.list.count()):
             it = self.list.item(i)
             path = it.data(Qt.ItemDataRole.UserRole)
-            hit = not q or q in (self._text_of(path) + " " + Path(path).name + " " + it.text()).lower()
+            if path is None:
+                header = it
+                header.setHidden(True)
+                continue
+            total += 1
+            hit = path.endswith(self.kind) and (
+                not q or q in (self._text_of(path) + " " + Path(path).name + " " + it.text()).lower())
             it.setHidden(not hit)
             shown += hit
+            if hit and header is not None:
+                header.setHidden(False)
+                header = None
         note = "  ·  индексация…" if self._busy else ""
-        self.status.setText(f"{shown} из {self.list.count()}{note}")
+        self.status.setText(f"{shown} из {total}{note}")
         if shown == 0:
-            self.empty.setText("Ничего не найдено" if self.list.count() else
+            self.empty.setText("Ничего не найдено" if total else
                                "Здесь появятся снимки и распознанные тексты")
         self.list.setVisible(shown > 0)
         self.empty.setVisible(shown == 0)
@@ -3832,6 +4789,13 @@ class LibraryWindow(QWidget):
         if path:
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
+    def _edit(self, path):
+        """Двойной клик: снимок в редактор, текст в программу по умолчанию."""
+        if path and path.endswith(".png"):
+            self.app.edit_path(path)
+        else:
+            self._open(path)
+
     def _copy(self, path):
         if path:
             self.app.copy_history(path)
@@ -3839,7 +4803,10 @@ class LibraryWindow(QWidget):
     def _delete(self, path):
         if not path:
             return
-        Path(path).unlink(missing_ok=True)
+        if not trash(path):
+            self.app.notify("Не удалось переместить снимок в Корзину")
+            return
+        self.thumbs.pop(path, None)
         self.index.pop(Path(path).name, None)
         save_index(self.index)
         for i in range(self.list.count()):
@@ -3850,17 +4817,18 @@ class LibraryWindow(QWidget):
 
     def _menu(self, pos):
         it = self.list.itemAt(pos)
-        if not it:
+        if not it or it.data(Qt.ItemDataRole.UserRole) is None:
             return
         self.list.setCurrentItem(it)
         path = it.data(Qt.ItemDataRole.UserRole)
         entries = [("copy", "Копировать", lambda: self._copy(path))]
         if path.endswith(".png"):
+            entries.append(("pen", "Открыть в редакторе", lambda: self._edit(path)))
             entries.append(("ocr", "Распознать текст", lambda: self.app.ocr_path(path)))
             entries.append(("chart", "Построить график", lambda: self.app.chart_path(path)))
-        entries += [("open", "Открыть", lambda: self._open(path)),
+        entries += [("open", "Открыть в «Просмотре»" if path.endswith(".png") else "Открыть", lambda: self._open(path)),
                     ("folder", "Показать в Finder", lambda: subprocess.run(["open", "-R", path])),
-                    None, ("trash", "Удалить", lambda: self._delete(path), True)]
+                    None, ("trash", "В Корзину", lambda: self._delete(path), True)]
         PopupMenu(entries).popup(self.list.mapToGlobal(pos))
 
 
@@ -3912,15 +4880,15 @@ def ocr_words(img: QImage):
     """Слова с рамками: [(текст, x, y, w, h)] в пикселях картинки, начало слева сверху."""
     W, H = img.width(), img.height()
     out = []
-    for line in _recognize(img):
+    for line, top, k in _read_lines(_cg_image(img)):
         text = line.string()
         for m in re.finditer(r"\S+", text):
             obs = line.boundingBoxForRange_error_((m.start(), m.end() - m.start()), None)[0]
             if obs is None:
                 continue
             b = obs.boundingBox()
-            out.append((m.group(), b.origin.x * W, (1 - b.origin.y - b.size.height) * H, b.size.width * W,
-                        b.size.height * H))
+            out.append((m.group(), b.origin.x * W, (top + k * (1 - b.origin.y - b.size.height)) * H,
+                        b.size.width * W, k * b.size.height * H))
     return out
 
 
@@ -4623,10 +5591,90 @@ class OnboardingWindow(GlassWindow):
         super().closeEvent(e)
 
 
+class Translator(QObject):
+    """Перевод на устройстве системным Translation (macOS 26). Он доступен только из Swift, поэтому работает
+    отдельная программа рядом с приложением; в сеть текст не уходит. Языки macOS докачивает сама, спросив разрешения."""
+    done = pyqtSignal(str, str)  # (перевод, "") или ("", что пошло не так)
+    ERRORS = {"unsupported": "macOS не умеет переводить с этого языка", "cancelled": "Перевод отменён: языки не скачаны",
+              "old": "Для перевода на устройстве нужна macOS 26", "empty": "Нечего переводить"}
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.proc = None
+
+    @staticmethod
+    def program():
+        here = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent / "build"
+        path = here / "shotter-translate"
+        return str(path) if path.exists() else ""
+
+    def run(self, text):
+        self.stop()
+        program = self.program()
+        if not program:
+            self.done.emit("", "Перевод недоступен в этой сборке")
+            return
+        p = self.proc = QProcess(self)
+        p.finished.connect(lambda *_: self._finished(p))
+        p.errorOccurred.connect(lambda err: self._failed(p, err))
+        p.start(program, [])
+        p.write(json.dumps({"text": text}).encode())
+        p.closeWriteChannel()
+
+    def _failed(self, p, err):
+        if err == QProcess.ProcessError.FailedToStart and p is self.proc:
+            self.proc = None
+            log.error("переводчик не запустился: %s", p.errorString())
+            self.done.emit("", "Не удалось запустить перевод")
+
+    def _finished(self, p):
+        if p is not self.proc:
+            return
+        self.proc = None
+        try:
+            answer = json.loads(bytes(p.readAllStandardOutput()).decode())
+        except ValueError:
+            answer = {"error": "crash"}
+        if answer.get("text"):
+            self.done.emit(answer["text"], "")
+            return
+        err = answer.get("error", "")
+        log.warning("перевод не удался: %s", err)
+        self.done.emit("", self.ERRORS.get(err, "Не удалось перевести"))
+
+    def stop(self):
+        p, self.proc = self.proc, None
+        if p is not None:
+            p.kill()
+            p.waitForFinished(500)
+
+
+class CodeRow(QWidget):
+    """Содержимое QR-кода: целиком в подсказке, чтобы ссылку можно было проверить до перехода."""
+
+    def __init__(self, code, copy):
+        super().__init__()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        label = Muted("QR: " + " ".join(code.split()), 13, elide=True)
+        label.setToolTip(html.escape(code[:600]))
+        lay.addWidget(label, 1)
+        link = is_link(code)
+        b = QPushButton("Копировать ссылку" if link else "Копировать")
+        b.clicked.connect(lambda: copy(code))
+        lay.addWidget(b)
+        if link:
+            go = QPushButton("Открыть")
+            go.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(code)))
+            lay.addWidget(go)
+
+
 class TextResultWindow(QWidget):
     """Окно с распознанным текстом: можно поправить, скопировать целиком или частями."""
 
-    def __init__(self, text):
+    def __init__(self, text, codes=()):
+        text = text or "\n".join(codes)  # на снимке один QR-код: показываем его содержимое
         super().__init__(None, Qt.WindowType.Window | Qt.WindowType.WindowTitleHint
                          | Qt.WindowType.WindowCloseButtonHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -4642,9 +5690,18 @@ class TextResultWindow(QWidget):
         f.setPixelSize(14)
         self.edit.setFont(f)
         lay.addWidget(self.edit, 1)
+        for code in list(codes)[:4]:
+            lay.addWidget(CodeRow(code, self._copy_code))
         row = QHBoxLayout()
-        self.info = Muted(self._counts(text), 12)
+        self.info = Muted(self._counts(text), 12, elide=True)
         row.addWidget(self.info, 1)
+        self.original = None  # текст до перевода; None: на экране оригинал
+        self.translator = Translator(self)
+        self.translator.done.connect(self._translated)
+        self.tr_btn = QPushButton("Перевести")
+        self.tr_btn.setToolTip("Перевод на этом Mac, без интернета. С русского на английский, с остальных на русский")
+        self.tr_btn.clicked.connect(self._translate)
+        row.addWidget(self.tr_btn)
         copy = QPushButton("Копировать всё")
         copy.setDefault(True)
         copy.clicked.connect(self._copy)
@@ -4665,6 +5722,38 @@ class TextResultWindow(QWidget):
     def _copy(self):
         QGuiApplication.clipboard().setText(self.edit.toPlainText())
         self.info.setText("Скопировано")
+
+    def _copy_code(self, code):
+        QGuiApplication.clipboard().setText(code)
+        self.info.setText("Ссылка скопирована" if is_link(code) else "Скопировано")
+
+    def _translate(self):
+        if self.original is not None:  # уже переведено: возвращаем оригинал
+            text, self.original = self.original, None
+            self.edit.setPlainText(text)
+            self.tr_btn.setText("Перевести")
+            self.info.setText("Оригинал")
+            return
+        if self.edit.toPlainText().strip():
+            self.tr_btn.setEnabled(False)
+            self.edit.setReadOnly(True)  # иначе правки, сделанные за время перевода, пропали бы
+            self.info.setText("Перевожу…")
+            self.translator.run(self.edit.toPlainText())
+
+    def _translated(self, text, error):
+        self.tr_btn.setEnabled(True)
+        self.edit.setReadOnly(False)
+        if error:
+            self.info.setText(error)
+            return
+        self.original = self.edit.toPlainText()
+        self.edit.setPlainText(text)
+        self.tr_btn.setText("Оригинал")
+        self.info.setText("Переведено на этом Mac")
+
+    def closeEvent(self, e):
+        self.translator.stop()
+        super().closeEvent(e)
 
 
 class PinWindow(QWidget):
@@ -4843,7 +5932,6 @@ class MacStatusItem:
 
 class App(QObject):
     hotkey = pyqtSignal(str)
-    full_ready = pyqtSignal(QImage, list, bool)  # (снимок экрана, что скрыть, проверка сорвалась)
 
     def __init__(self):
         super().__init__()
@@ -4852,6 +5940,7 @@ class App(QObject):
         self.pins: list = []
         self.notch: NotchPanel | None = None
         self.pending = None
+        self.scroller: ScrollCapture | None = None  # идёт длинный снимок
         self.tray = None
         self.status = None
         if is_cocoa():
@@ -4859,7 +5948,6 @@ class App(QObject):
         if self.status is None:
             self._build_qt_tray()
         self.hotkey.connect(self.do)
-        self.full_ready.connect(self._full_done)
         self._start_hotkey()
         HotkeyEdit.on_record = self._recording
         clean_index()
@@ -4868,9 +5956,18 @@ class App(QObject):
         self.set_notch(self.settings.value("notch", True, type=bool))
         if not self.settings.value("onboarded", False, type=bool):
             QTimer.singleShot(1800, self.show_onboarding)
-        for sig in (QGuiApplication.instance().screenAdded, QGuiApplication.instance().screenRemoved,
-                    QGuiApplication.instance().primaryScreenChanged):
-            sig.connect(lambda *_: self.notch and self.notch.reposition())
+        self._watch_screens()
+
+    def _watch_screens(self):
+        changed = lambda *_: self.notch and self.notch.screens_changed()
+        app = QGuiApplication.instance()
+        for sig in (app.screenAdded, app.screenRemoved, app.primaryScreenChanged):
+            sig.connect(changed)
+        if is_cocoa():  # приходит и когда экран остался, но сменил место или разрешение; Qt об этом сигналов выше не шлёт
+            from AppKit import NSApplicationDidChangeScreenParametersNotification
+            from Foundation import NSNotificationCenter, NSOperationQueue
+            self._screen_watch = NSNotificationCenter.defaultCenter().addObserverForName_object_queue_usingBlock_(
+                NSApplicationDidChangeScreenParametersNotification, None, NSOperationQueue.mainQueue(), changed)
 
     def _build_native_menu(self):
         try:
@@ -4880,7 +5977,11 @@ class App(QObject):
                 "hk_full": st.add("", lambda mi: self.run("full")),
                 "hk_ocr": st.add("", lambda mi: self.run("ocr")),
             }
+            st.add("Длинный снимок с прокруткой", lambda mi: self.run("scroll"))
+            st.separator()
             st.add("Библиотека…", lambda mi: self.show_library())
+            st.add("Открыть в редакторе…", lambda mi: self.edit_file())
+            st.add("Буфер обмена в редактор", lambda mi: self.edit_clipboard())
             st.add("Текст из буфера обмена", lambda mi: self.ocr_clipboard())
             st.add("График из буфера обмена", lambda mi: self.chart_clipboard())
             st.add("Текст из файла…", lambda mi: self.ocr_file())
@@ -4915,7 +6016,11 @@ class App(QObject):
             "hk_full": menu.addAction("", lambda *_: self.run("full")),
             "hk_ocr": menu.addAction("", lambda *_: self.run("ocr")),
         }
+        menu.addAction("Длинный снимок с прокруткой", lambda *_: self.run("scroll"))
+        menu.addSeparator()
         menu.addAction("Библиотека…", self.show_library)
+        menu.addAction("Открыть в редакторе…", self.edit_file)
+        menu.addAction("Буфер обмена в редактор", self.edit_clipboard)
         menu.addAction("Текст из буфера обмена", self.ocr_clipboard)
         menu.addAction("График из буфера обмена", self.chart_clipboard)
         menu.addAction("Текст из файла…", self.ocr_file)
@@ -4965,10 +6070,10 @@ class App(QObject):
         w.activateWindow()
 
     def chart_path(self, path):
-        self.build_chart(QImage(path))
+        self.build_chart(load_image(path))
 
     def chart_clipboard(self):
-        img = QGuiApplication.clipboard().image()
+        img = clipboard_image()
         if img.isNull():
             self.notify("В буфере обмена нет изображения. Скопируйте скриншот с таблицей и повторите")
         else:
@@ -5026,8 +6131,8 @@ class App(QObject):
         getattr(self, attr).append(w)
         w.destroyed.connect(prune)
 
-    def show_text(self, text):
-        w = TextResultWindow(text)
+    def show_text(self, text, codes=()):
+        w = TextResultWindow(text, codes)
         self._track("text_wins", w)
         w.show()
         w.raise_()
@@ -5039,26 +6144,58 @@ class App(QObject):
         if img.isNull():
             self.notify("Не удалось прочитать изображение")
             return
-        text = ocr_image(img)
-        if text is None:
-            self.notify("Не удалось распознать текст")
+        text, codes = read_image(img)
+        if not text and not codes:
+            self.notify("Не удалось распознать текст" if text is None else "Текст не найден")
             return
-        text = text.strip()
-        if not text:
-            self.notify("Текст не найден")
-            return
-        QGuiApplication.clipboard().setText(text)
-        save_text_history(text)
-        log.info("распознан текст: %d симв.", len(text))
-        self.show_text(text)
+        deliver_text(text, codes)
+        log.info("распознан текст: %d симв., QR-кодов: %d", len(text or ""), len(codes))
+        self.show_text(text or "", codes)
         if self.notch and self.notch.mode == "full":
             self.notch.refresh()
 
+    def edit_image(self, img):
+        """Готовая картинка в редакторе. Результат уходит в историю новым снимком, исходный остаётся как был."""
+        if self.overlays or self.scroller:
+            self.notify("Сначала закройте открытый снимок")
+            return
+        if img.isNull():
+            self.notify("Не удалось прочитать изображение")
+            return
+        scr = self._screen()
+        host = EditorHost(img, scr)
+        self._wire(host.overlay)
+        self.overlays.append((host.overlay, scr))
+        if self.notch:
+            self.notch.hide()
+        host.show()
+        mac_prepare_window(host, scr.geometry(), activate=True)
+        host.raise_()
+        host.activateWindow()
+        host.start()
+        log.info("картинка в редакторе: %dx%d", img.width(), img.height())
+
+    def edit_path(self, path):
+        self.edit_image(load_image(path))
+
+    def edit_clipboard(self):
+        img = clipboard_image()
+        if img.isNull():
+            self.notify("В буфере обмена нет изображения. Скопируйте картинку и повторите")
+        else:
+            self.edit_image(img)
+
+    def edit_file(self):
+        activate_app()
+        path, _ = QFileDialog.getOpenFileName(None, "Выберите изображение", str(Path.home() / "Desktop"), IMAGE_FILES)
+        if path:
+            self.edit_path(path)
+
     def ocr_path(self, path):
-        self.recognize(QImage(path))
+        self.recognize(load_image(path))
 
     def ocr_clipboard(self):
-        img = QGuiApplication.clipboard().image()
+        img = clipboard_image()
         if img.isNull():
             self.notify("В буфере обмена нет изображения. Скопируйте скриншот и повторите")
         else:
@@ -5067,9 +6204,9 @@ class App(QObject):
     def ocr_file(self):
         activate_app()
         path, _ = QFileDialog.getOpenFileName(None, "Выберите изображение с текстом", str(Path.home() / "Desktop"),
-                                              "Изображения (*.png *.jpg *.jpeg *.heic *.tif *.tiff *.bmp *.webp)")
+                                              IMAGE_FILES)
         if path:
-            self.recognize(QImage(path))
+            self.recognize(load_image(path))
 
     def notify(self, msg):
         if self.tray:
@@ -5116,9 +6253,9 @@ class App(QObject):
             cbs = {k: (lambda k=k: self.run(k)) for k in ("region", "full", "timer", "ocr")}
             cbs["settings"] = self.show_settings
             cbs["ocr_path"] = self.ocr_path
+            cbs["edit_path"] = self.edit_path
             cbs["chart_path"] = self.chart_path
             cbs["library"] = self.show_library
-            cbs["quit"] = QApplication.quit
             self.notch = NotchPanel(cbs)
             self.notch.show()
             mac_prepare_window(self.notch, self.notch._target(), level=1001)
@@ -5146,7 +6283,11 @@ class App(QObject):
         QTimer.singleShot(3000 if kind == "timer" else 250, lambda: self.do("region" if kind == "timer" else kind))
 
     def do(self, kind):
-        {"region": self.capture, "full": self.capture_full, "ocr": lambda: self.capture(ocr=True)}[kind]()
+        if self.scroller:  # любое сочетание во время длинного снимка завершает его
+            self.scroller.finish()
+            return
+        {"region": self.capture, "full": self.capture_full, "ocr": lambda: self.capture(ocr=True),
+         "scroll": lambda: self.capture(scroll=True)}[kind]()
 
     def _screen(self):
         return QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
@@ -5203,28 +6344,54 @@ class App(QObject):
         QTimer.singleShot(120, retry)
         return True
 
-    def capture(self, ocr=False):
+    def _wire(self, ov):
+        ov.done.connect(self._cleared)
+        ov.result.connect(lambda msg, path: setattr(self, "pending", (msg, path)))
+        ov.pinned.connect(self._pin)
+        ov.share_requested.connect(self._share)
+        ov.chart_requested.connect(self.build_chart)
+        ov.text_ready.connect(self.show_text)
+        ov.scroll_requested.connect(self._start_scroll)
+
+    def _start_scroll(self, rect):
+        if rect.height() < 120:
+            self.pending = ("Для длинного снимка\nвыделите область повыше", "")
+            return
+        screen = QGuiApplication.screenAt(rect.center()) or QGuiApplication.primaryScreen()
+        self.scroller = ScrollCapture(screen, rect)
+        self.scroller.finished.connect(self._scroll_done)
+        front = getattr(self, "_front", None)
+        if front is not None:  # страницу можно листать и клавишами
+            QTimer.singleShot(60, lambda: front.activateWithOptions_(0))
+        QTimer.singleShot(300, self.scroller.start)  # окно выделения должно уйти с экрана
+        log.info("длинный снимок: область %s", self.scroller.rect.getRect())
+
+    def _scroll_done(self, img):
+        self.scroller = None
+        if img.isNull():
+            self._deliver()
+        else:
+            log.info("длинный снимок готов: %dx%d", img.width(), img.height())
+            QTimer.singleShot(0, lambda: self.edit_image(img))
+
+    def capture(self, ocr=False, scroll=False):
         """На каждом мониторе своё окно со снимком, закрывается любое, закрываются все."""
         if self.overlays:
             return
         if not self._access_ok():
             return
-        if self._hide_notch(lambda: self.capture(ocr)):
+        if self._hide_notch(lambda: self.capture(ocr, scroll)):
             return
+        self._front = front_app()  # до показа своих окон: длинный снимок вернёт ему фокус
         current = self._screen()
         log.info("захват области, экранов: %d, ocr=%s, доступ: %s", len(QGuiApplication.screens()), ocr,
                  mac_has_screen_access())
         shots = [(scr, scr.grabWindow(0)) for scr in QGuiApplication.screens()]  # снимаем всё до показа окон
         windows = visible_windows()
         for scr, shot in shots:
-            ov = Overlay(shot, scr.geometry(), ocr_mode=ocr)
+            ov = Overlay(shot, scr.geometry(), ocr_mode=ocr, scroll_mode=scroll)
             ov.set_windows(windows)
-            ov.done.connect(self._cleared)
-            ov.result.connect(lambda msg, path: setattr(self, "pending", (msg, path)))
-            ov.pinned.connect(self._pin)
-            ov.share_requested.connect(self._share)
-            ov.chart_requested.connect(self.build_chart)
-            ov.text_ready.connect(self.show_text)
+            self._wire(ov)
             self.overlays.append((ov, scr))
         if self.notch:
             self.notch.hide()
@@ -5289,14 +6456,16 @@ class App(QObject):
             self._full_done(img, [], False)
             return
 
-        def scan():  # на большом экране проверка идёт секунды: в фоне, чтобы интерфейс не замирал
-            try:
-                boxes, failed = find_sensitive(img, kinds), False
-            except ScanError as ex:
-                boxes, failed = ex.boxes, True
-            self.full_ready.emit(img, boxes, failed)
+        job, poll = ScanJob(img, kinds, QRect()), QTimer(self, interval=40)  # на большом экране проверка идёт секунды
 
-        threading.Thread(target=scan, daemon=True).start()
+        def tick():
+            if job.ready():
+                poll.stop()
+                poll.deleteLater()
+                self._full_done(img, job.boxes, job.failed)
+
+        poll.timeout.connect(tick)
+        poll.start()
 
     def _full_done(self, img, boxes, failed):
         if boxes:
@@ -5318,6 +6487,11 @@ class App(QObject):
         self._deliver()
 
     def _deliver(self):
+        lib = getattr(self, "library", None)
+        if lib is not None and lib.isVisible():  # новый снимок сразу виден в открытой библиотеке
+            lib.reload()
+        if self.scroller:  # панель выреза могла бы попасть в длинный снимок
+            return
         if self.notch:
             self.notch.show()
         if self.pending:

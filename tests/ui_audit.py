@@ -19,6 +19,8 @@ class TestSettings(QtCore.QSettings):
 
 QtCore.QSettings = TestSettings  # до импорта main: он создаёт настройки при загрузке
 import main
+main.Translator.program = staticmethod(lambda: "")  # аудит нажимает все кнопки: без настоящего перевода и загрузки языков
+main.QDesktopServices.openUrl = staticmethod(lambda url: True)  # и без открытия ссылок в браузере
 assert main.prefs.s.fileName().startswith(os.environ["SHOTTER_DIR"]), "тест не изолирован от настоящих настроек"
 
 ERRORS = []
@@ -51,7 +53,7 @@ if tbl.isNull():  # таблица для тестов: рисуем сами
         for ci, v in enumerate(row): p.drawText(QRect(30 + ci * 210, 20 + ri * 56, 190, 46), int((Qt.AlignmentFlag.AlignLeft if ci == 0 else Qt.AlignmentFlag.AlignRight).value | Qt.AlignmentFlag.AlignVCenter.value), v)
     p.end(); tbl = pm.toImage()
 STUB = type("A", (), {"settings": main.QSettings("Shotter", "Shotter"), "restart": lambda s: None, "run": lambda s, k: None, "copy_history": lambda s, p: None,
-                      "ocr_path": lambda s, p: None, "chart_path": lambda s, p: None, "pin_image": lambda s, i: None, "_pin": lambda s, *a: None})()
+                      "ocr_path": lambda s, p: None, "edit_path": lambda s, p: None, "chart_path": lambda s, p: None, "pin_image": lambda s, i: None, "_pin": lambda s, *a: None})()
 
 def seed_history():
     for i in range(6):
@@ -72,6 +74,8 @@ def make_windows():
            [[f"Позиция номер {i} с длинным названием", f"{i:02d}.07.2026", str(i), f"{i * 1000}", f"{i * 5000}", f"{i}%", f"{i * 120}", f"{i * 4900}", "Доставлен", "ок"] for i in range(1, 31)]
     w["График: широкая таблица 10×31"] = main.ChartWindow(STUB, dataset(wide))
     w["Текст"] = main.TextResultWindow("Очень длинная строка " * 40 + "\n" + "Короткая")
+    w["Текст с QR"] = main.TextResultWindow("Оплата", ["https://example.com/" + "x" * 300, "WIFI:S:home;P:1;;"])
+    w["Длинный снимок"] = main.ScrollPanel()
     return w
 
 def polished(c):
@@ -211,6 +215,19 @@ def run_editor():
             if not QRect(0, 0, W, H).contains(bar) or not QRect(0, 0, W, H).contains(rail): fail(f"панели {W}×{H}", f"вне экрана при выделении {ov.sel.getRect()}: {bar.getRect()} {rail.getRect()}")
         ov.close()
 
+def run_image_editor():
+    """Готовая картинка в редакторе: панели на экране и не перекрываются, картинка не закрыта полосой прокрутки."""
+    for w, h in ((40, 30), (900, 600), (2560, 1440), (5000, 3000), (900, 12000), (9000, 300)):
+        im = QImage(w, h, QImage.Format.Format_RGB32); im.fill(QColor("white")); ctx = f"картинка {w}×{h}"
+        host = main.EditorHost(im, app.primaryScreen()); host.show(); host.start(); app.processEvents(); ov = host.overlay
+        for pos in (0, host.scroll.verticalScrollBar().maximum()):
+            host.scroll.verticalScrollBar().setValue(pos); bar, rail = ov._layout_panels(); area = ov._bounds(); ok_count()
+            if bar.intersects(rail): fail(ctx, "панели перекрываются")
+            if not area.contains(bar) or not area.contains(rail): fail(ctx, f"панели вне экрана: {bar.getRect()} {rail.getRect()} из {area.getRect()}")
+        ok_count()
+        if host.scroll.viewport().width() < ov.width(): fail(ctx, f"край картинки закрыт: видно {host.scroll.viewport().width()} из {ov.width()}")
+        ov.close(); app.processEvents()
+
 def run_editor_buttons():
     for theme in ("dark", "light"):
         main.is_dark = lambda d=(theme == "dark"): d
@@ -269,7 +286,7 @@ def run_popups():
 def run_notch():
     seed_history()
     for top in (32, 38, 50, 10):
-        n = main.NotchPanel({k: (lambda *a: None) for k in ("region", "full", "timer", "ocr", "settings", "quit", "ocr_path", "library", "chart_path")})
+        n = main.NotchPanel({k: (lambda *a: None) for k in ("region", "full", "timer", "ocr", "settings", "ocr_path", "edit_path", "library", "chart_path")})
         n.notch = (top != 10, 278, top); n.top = top; n.geo = QRect(0, 0, 1512, 982)
         n.shelf = [os.path.join(os.environ["SHOTTER_DIR"], "История", f) for f in os.listdir(os.path.join(os.environ["SHOTTER_DIR"], "История")) if f.endswith(".png")][:6]
         n._layout_children(); n.show(); n.refresh(); n.mode = "full"; n._set_mode("full", animate=False); app.processEvents(); ok_count()
@@ -363,13 +380,13 @@ if __name__ == "__main__":
         for family in (None, "Verdana", "Courier New"):
             guarded(run_windows, theme, family)
     app.setFont(QFont()); main.is_dark = lambda: True
-    for fn in (run_static, run_editor, run_onboarding_hotkeys, run_popups, run_notch, run_pin, run_charts_fuzz, run_table_extraction, run_editor_buttons):  # кнопки редактора последними: они удаляют окна
+    for fn in (run_static, run_editor, run_image_editor, run_onboarding_hotkeys, run_popups, run_notch, run_pin, run_charts_fuzz, run_table_extraction, run_editor_buttons):  # кнопки редактора последними: они удаляют окна
         guarded(fn)
     # опись: каждый вид стандартного элемента должен быть оформлен нашим стилем (UI_CSS) или быть нашим собственным
     styled = {"QWidget", "QLabel", "QPushButton", "QLineEdit", "QComboBox", "QCheckBox", "QSlider", "QScrollBar", "QScrollArea", "QTableWidget",
               "QPlainTextEdit", "QListWidget", "QFrame", "QHeaderView", "QSplitter", "QSplitterHandle", "QTableCornerButton", "QAbstractScrollAreaFilter",
               "QComboBoxPrivateContainer", "QComboBoxListView", "QListView", "QTableView", "QStyledItemDelegate", "QLineEdit", "QPlainTextDocumentLayout",
-              "QWidgetLineControl", "QToolButton", "QMenu"}
+              "QWidgetLineControl", "QToolButton", "QMenu", "QStackedWidget"}
     own = {n for n in SEEN if hasattr(main, n)}
     unknown = sorted(n for n in SEEN if n not in styled and n not in own)
     for n in unknown: fail("Опись элементов", f"вид элемента «{n}» не оформлен нашим стилем (впервые в: {WHERE.get(n)})")
