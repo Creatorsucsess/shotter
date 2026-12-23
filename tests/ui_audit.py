@@ -52,7 +52,7 @@ if tbl.isNull():  # таблица для тестов: рисуем сами
     for ri, row in enumerate([hdr] + data):
         for ci, v in enumerate(row): p.drawText(QRect(30 + ci * 210, 20 + ri * 56, 190, 46), int((Qt.AlignmentFlag.AlignLeft if ci == 0 else Qt.AlignmentFlag.AlignRight).value | Qt.AlignmentFlag.AlignVCenter.value), v)
     p.end(); tbl = pm.toImage()
-STUB = type("A", (), {"settings": main.QSettings("Shotter", "Shotter"), "restart": lambda s: None, "run": lambda s, k: None, "copy_history": lambda s, p: None,
+STUB = type("A", (), {"settings": main.QSettings("Shotter", "Shotter"), "restart": lambda s: None, "run": lambda s, k: None, "copy_history": lambda s, p: None, "clear_history": lambda s: None,
                       "ocr_path": lambda s, p: None, "edit_path": lambda s, p: None, "chart_path": lambda s, p: None, "pin_image": lambda s, i: None, "_pin": lambda s, *a: None})()
 
 def seed_history():

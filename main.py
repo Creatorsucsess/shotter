@@ -3264,6 +3264,33 @@ def trash(path) -> bool:
     return ok
 
 
+def clear_history():
+    """Вся история одной папкой в Корзину: так её легко вернуть. Сколько записей убрано; None, если не вышло."""
+    files = recent_history(1_000_000)
+    if not files:
+        return 0
+    box, moved = SAVE_DIR / f"Shotter, история {datetime.now():%Y-%m-%d %H.%M.%S}", []
+    try:
+        box.mkdir()
+        for f in files:
+            Path(f).rename(box / Path(f).name)
+            moved.append(f)
+        ok = trash(box)
+    except OSError as ex:
+        log.warning("история не очищена: %s", ex)
+        ok = False
+    if not ok:  # всё или ничего: возвращаем на место
+        try:
+            for f in moved:
+                (box / Path(f).name).rename(f)
+            box.rmdir()
+        except OSError as ex:
+            log.error("часть истории осталась в %s: %s", box, ex)
+        return None
+    clean_index()  # вместе со снимками уходит и распознанный с них текст
+    return len(moved)
+
+
 def clean_index():
     """Текст удалённых снимков на диске не остаётся."""
     index = load_index()
@@ -4528,6 +4555,10 @@ class LibraryWindow(QWidget):
             kinds.addButton(b)
             top.addWidget(b)
         top.addWidget(self.status)
+        self.clear_btn = QPushButton("Очистить…")
+        self.clear_btn.setToolTip("Переместить всю историю в Корзину")
+        self.clear_btn.clicked.connect(lambda: self.app.clear_history())
+        top.addWidget(self.clear_btn)
         lay.addLayout(top)
         self.list = QListWidget()
         self.list.setViewMode(QListWidget.ViewMode.IconMode)
@@ -4748,6 +4779,7 @@ class LibraryWindow(QWidget):
                 header = None
         note = "  ·  индексация…" if self._busy else ""
         self.status.setText(f"{shown} из {total}{note}")
+        self.clear_btn.setEnabled(total > 0)
         if shown == 0:
             self.empty.setText("Ничего не найдено" if total else
                                "Здесь появятся снимки и распознанные тексты")
@@ -5987,6 +6019,7 @@ class App(QObject):
             st.add("Текст из файла…", lambda mi: self.ocr_file())
             st.separator()
             st.add("Открыть папку со снимками", lambda mi: self.open_dir())
+            st.add("Очистить историю…", lambda mi: self.clear_history())
             st.add("Закрыть все закреплённые", lambda mi: self.close_pins())
             st.add("Проверить разрешения…", lambda mi: self.check_access())
             st.separator()
@@ -6026,6 +6059,7 @@ class App(QObject):
         menu.addAction("Текст из файла…", self.ocr_file)
         menu.addSeparator()
         menu.addAction("Открыть папку со снимками", self.open_dir)
+        menu.addAction("Очистить историю…", lambda *_: self.clear_history())
         menu.addAction("Закрыть все закреплённые", self.close_pins)
         menu.addAction("Проверить разрешения…", lambda *_: self.check_access())
         menu.addSeparator()
@@ -6093,6 +6127,45 @@ class App(QObject):
         self.library.raise_()
         activate_app()
         self.library.activateWindow()
+
+    def clear_history(self):
+        """Очистка истории с подтверждением."""
+        files = recent_history(1_000_000)
+        if not files:
+            self.notify("История уже пуста")
+            return
+        texts = sum(f.endswith(".txt") for f in files)
+        box = QMessageBox()
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Shotter")
+        box.setText("Очистить историю?")
+        box.setInformativeText(
+            f"Снимков: {len(files) - texts}, распознанных текстов: {texts}. Они переместятся в Корзину одной папкой, "
+            "оттуда их можно вернуть. Файлы, которые вы сохранили сами, останутся на месте.")
+        yes = box.addButton("Очистить", QMessageBox.ButtonRole.DestructiveRole)
+        no = box.addButton("Отмена", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(no)
+        box.setEscapeButton(no)
+        activate_app()
+        box.exec()
+        if box.clickedButton() is not yes:
+            return
+        n = clear_history()
+        log.info("очистка истории: %s", n)
+        lib = getattr(self, "library", None)
+        if n and lib is not None:
+            lib.index.clear()
+            lib.thumbs.clear()
+            if lib.isVisible():
+                lib.reload()
+        msg = "Не удалось очистить историю" if n is None else "История очищена"
+        if self.notch:
+            self.notch.shelf = [f for f in self.notch.shelf if Path(f).exists()]  # картинки с полки могли лежать в истории
+            self.notch.refresh()
+        if self.notch and self.notch.isVisible():
+            self.notch.flash(msg)
+        else:
+            self.notify(msg)
 
     def copy_history(self, path):
         """Копирует запись из истории: картинку как изображение, текст как текст."""
