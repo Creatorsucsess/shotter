@@ -4,7 +4,7 @@ from PyQt6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QLinearGra
 from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QToolButton, QVBoxLayout,
                              QWidget)
 
-from .config import BACKDROPS, prefs
+from .config import BACKDROPS, WINDOWS, prefs
 from .hotkeys import hotkey_from_event, pretty_hotkey
 from .icons import draw_icon
 from .mac import mac_glass, mac_prepare_window, mac_set_appearance
@@ -85,7 +85,7 @@ class HotkeyEdit(QPushButton):
             self._stop()
             self.picked.emit(combo)
         elif e.key() not in (Qt.Key.Key_Shift, Qt.Key.Key_Control, Qt.Key.Key_Meta, Qt.Key.Key_Alt):
-            self._show("Добавь ⌘, ⌃ или ⌥")
+            self._show("Добавь Ctrl, Alt или Win" if WINDOWS else "Добавь ⌘, ⌃ или ⌥")
 
     def hideEvent(self, e):
         if self.recording:  # окно закрыли посреди записи
@@ -110,7 +110,8 @@ class GlassWindow(QWidget):
 
     def __init__(self, flags):
         super().__init__(None, flags)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        if not (WINDOWS and self.TITLED):  # окно Windows с заголовком прозрачным быть не может
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self._vev = None
         prefs.changed.connect(self._theme_changed)
 

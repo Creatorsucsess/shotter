@@ -10,14 +10,15 @@ from PyQt6.QtGui import (QColor, QCursor, QFont, QFontMetrics, QGuiApplication, 
 from PyQt6.QtWidgets import (QApplication, QColorDialog, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                              QVBoxLayout, QWidget)
 
-from .config import (BACKDROPS, FORMATS, HANDLES, HANDLE_CURSORS, PALETTE, TOOLS, TOOL_KEYS, TWO_POINT, WIDTHS, log,
-                     prefs)
+from .config import (BACKDROPS, FORMATS, HANDLES, HANDLE_CURSORS, PALETTE, TOOLS, TOOL_KEYS, TWO_POINT, WIDTHS,
+                     WINDOWS, log, prefs)
 from .drawing import (Ann, TEXT_STYLES, _overlap, ann_hit, ann_rect, ann_sig, beautify, constrain, copy_ann,
                       draw_anns, text_font, with_title)
 from .files import make_dir, save_history, write_image
-from .hotkeys import KEYNAMES
-from .mac import is_cocoa, mac_prepare_window
+from .hotkeys import physical_key
+from .mac import mac_prepare_window
 from .sensitive import find_sensitive
+from .system import CTRL
 from .theme import BRAND_A, BRAND_B, contrast
 from .vision import ScanError, deliver_text, read_image
 from .widgets import Btn, Chip, Dot, EscLineEdit, PopupMenu, Sep, ToolRail, Toolbar, _LIVE
@@ -133,13 +134,12 @@ class Overlay(QWidget):
         self.select_btn.setCheckable(True)
         self.select_btn.setChecked(True)
         self.select_btn.clicked.connect(lambda: self._choose_tool(None))
-        rl.addWidget(self.select_btn, 0, Qt.AlignmentFlag.AlignHCenter)
         for kind, _label, tip in TOOLS:
             b = Btn(kind, tip=tip, size=32)
             b.setCheckable(True)
             b.clicked.connect(lambda _=False, k=kind: self._set_tool(k))
             self.tool_btns[kind] = b
-            rl.addWidget(b, 0, Qt.AlignmentFlag.AlignHCenter)
+        self._tools_grid = self._rail_grid(rl)
         rl.addWidget(Sep(), 0, Qt.AlignmentFlag.AlignHCenter)
         self.width_btns = {}
         for w in WIDTHS:
@@ -149,9 +149,8 @@ class Overlay(QWidget):
             b.setChecked(w == self.pen_w)
             b.clicked.connect(lambda _=False, v=w: self._set_width(v))
             self.width_btns[w] = b
-            rl.addWidget(b, 0, Qt.AlignmentFlag.AlignHCenter)
         self.style_btn = self._action("text_outline", "", "", self._next_text_style, size=30)
-        rl.addWidget(self.style_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+        self._widths_grid = self._rail_grid(rl)
         dots = QWidget()
         grid = QGridLayout(dots)
         grid.setContentsMargins(0, 2, 0, 2)
@@ -176,8 +175,11 @@ class Overlay(QWidget):
         grid.addWidget(more, 3, 1, Qt.AlignmentFlag.AlignCenter)
         rl.addWidget(dots, 0, Qt.AlignmentFlag.AlignHCenter)
         rl.addWidget(Sep(), 0, Qt.AlignmentFlag.AlignHCenter)
-        rl.addWidget(self._action("undo", "", "Отменить (Cmd+Z)", self.undo, size=32), 0, Qt.AlignmentFlag.AlignHCenter)
-        rl.addWidget(self._action("redo", "", "Повторить (Cmd+Shift+Z)", self.redo, size=32), 0, Qt.AlignmentFlag.AlignHCenter)
+        self._undo_grid = self._rail_grid(rl)
+        self._undo_btns = [self._action("undo", "", f"Отменить ({CTRL}+Z)", self.undo, size=32),
+                           self._action("redo", "", f"Повторить ({CTRL}+Shift+Z)", self.redo, size=32)]
+        self._rail_cols = 0
+        self._arrange_rail(1)
         rail.hide()
 
         tb = Toolbar()
@@ -240,7 +242,7 @@ class Overlay(QWidget):
              self._pick_backdrop),
             None,
             ("pin", "Закрепить на экране", self.pin),
-            ("share", "Поделиться…", self.share),
+            *([] if WINDOWS else [("share", "Поделиться…", self.share)]),
             ("chart", "График из таблицы", self.make_chart),
             ("print", "Печать…", self.print_),
             *([("scroll", "Длинный снимок", self.scroll_shot)] if self.host is None else []),
@@ -268,7 +270,7 @@ class Overlay(QWidget):
         """«Ещё» подсвечена, если у снимка есть заголовок или фон: они попадут в результат."""
         try:
             self.more_btn.setChecked(bool(self.title_text) or prefs.backdrop in BACKDROPS)
-            self.save_btn.setToolTip(f"Сохранить в {FORMATS[prefs.fmt][0]} (Cmd+S)")
+            self.save_btn.setToolTip(f"Сохранить в {FORMATS[prefs.fmt][0]} ({CTRL}+S)")
             self.style_btn.kind = f"text_{prefs.text_style}"
             self.style_btn.setToolTip(f"Текст {TEXT_STYLES[prefs.text_style]}. Нажми, чтобы сменить")
             self.style_btn.update()
@@ -356,12 +358,35 @@ class Overlay(QWidget):
         self.toolbar.hide()
         self.rail.hide()
 
+    @staticmethod
+    def _rail_grid(column):
+        grid = QGridLayout()
+        grid.setSpacing(2)
+        column.addLayout(grid)
+        return grid
+
+    def _arrange_rail(self, cols):
+        """Боковая панель в один столбец, а на низком экране в два."""
+        if cols == self._rail_cols:
+            return
+        self._rail_cols = cols
+        for grid, btns in ((self._tools_grid, [self.select_btn] + [self.tool_btns[t[0]] for t in TOOLS]),
+                           (self._widths_grid, [*self.width_btns.values(), self.style_btn]),
+                           (self._undo_grid, self._undo_btns)):
+            for i, b in enumerate(btns):
+                grid.addWidget(b, i // cols, i % cols, Qt.AlignmentFlag.AlignCenter)
+        self.rail.layout().activate()
+
     def _layout_panels(self):
         """Места для нижней и боковой панелей (в координатах оверлея). Панели не должны перекрываться,
         даже если выделение маленькое: нижняя панель сдвигается вправо от боковой, а при нехватке места
         боковая переезжает левее нижней."""
         self.toolbar.adjustSize()
+        self._arrange_rail(1)
         self.rail.adjustSize()
+        if self.rail.height() + 16 > self._bounds().height():
+            self._arrange_rail(2)
+            self.rail.adjustSize()
         w, h = self.toolbar.width(), self.toolbar.height()
         rw, rh = self.rail.width(), self.rail.height()
         area, s = self._bounds(), self.sel
@@ -686,7 +711,7 @@ class Overlay(QWidget):
         shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
         key = e.key()
         # по физической клавише: сочетания работают и в русской раскладке
-        name = KEYNAMES.get(e.nativeVirtualKey()) if is_cocoa() else (chr(key).lower() if 32 <= key < 127 else None)
+        name = physical_key(e)
         have_sel = not self.sel.isNull()
         if key == Qt.Key.Key_Escape:  # Esc по шагам: снять выбор, выключить инструмент, закрыть
             if self.sel_ann is not None:

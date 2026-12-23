@@ -4,10 +4,11 @@ import subprocess
 from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from .config import LAUNCH_PLIST, prefs
-from .mac import mac_has_screen_access, set_login_item
+from .config import NOTCH_NAME, WINDOWS, prefs
+from .mac import mac_has_screen_access
 from .settings_window import SettingsWindow
-from .theme import is_dark, ui_css
+from .system import login_item_on, set_login_item
+from .theme import is_dark, top_gap, ui_css
 from .widgets import GlassWindow, HotkeyEdit, Muted
 
 
@@ -23,7 +24,7 @@ class OnboardingWindow(GlassWindow):
         self.setWindowTitle("Добро пожаловать в Shotter")
         self.setStyleSheet(ui_css())  # стиль до создания элементов: размеры считаются уже с ним
         root = QVBoxLayout(self)
-        root.setContentsMargins(26, 48, 26, 22)
+        root.setContentsMargins(26, top_gap(48), 26, 22)
         root.setSpacing(6)
         head = QLabel("Shotter готов к работе")
         f = head.font()
@@ -46,9 +47,16 @@ class OnboardingWindow(GlassWindow):
         al.setSpacing(8)
         for w in (self.status, open_btn, restart_btn):
             al.addWidget(w)
-        self._section(root, "1. Разрешение", [
-            ("Запись экрана", access, "Без неё macOS отдаёт только обои. После выдачи доступа перезапусти", True),
-        ])
+        if WINDOWS:  # снимать экран там можно без разрешений, а вот значок система прячет
+            access.setParent(self)
+            access.hide()
+            self._section(root, "1. Значок", [
+                ("Значок Shotter", Muted("у часов, под стрелкой «^»", 12), "Клик делает снимок, правая кнопка открывает меню"),
+            ])
+        else:
+            self._section(root, "1. Разрешение", [
+                ("Запись экрана", access, "Без неё macOS отдаёт только обои. После выдачи доступа перезапусти", True),
+            ])
 
         keys = []
         self.hk_edits = {}
@@ -61,10 +69,10 @@ class OnboardingWindow(GlassWindow):
         self._section(root, "2. Сочетания клавиш", keys)
 
         self.login = QCheckBox()
-        self.login.setChecked(LAUNCH_PLIST.exists())
+        self.login.setChecked(login_item_on())
         self.login.toggled.connect(set_login_item)
         self._section(root, "3. Удобство", [
-            ("Панель в вырезе", Muted("наведи курсор на вырез", 12), "Кнопки съёмки, история, полка для файлов"),
+            (NOTCH_NAME, Muted("включается в меню значка" if WINDOWS else "наведи курсор на вырез", 12), "Кнопки съёмки, история, полка для файлов"),
             ("Запускать при входе", self.login, "Тогда сочетания клавиш работают всегда"),
         ])
 

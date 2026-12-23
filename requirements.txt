@@ -1,4 +1,14 @@
-PyQt6>=6.6
-pyobjc-framework-Cocoa>=10; sys_platform == "darwin"
-pyobjc-framework-Quartz>=10; sys_platform == "darwin"
-pyobjc-framework-Vision>=10; sys_platform == "darwin"
+PyQt6==6.11.0
+PyQt6-Qt6==6.11.2
+pyobjc-framework-Cocoa==12.2.2; sys_platform == "darwin"
+pyobjc-framework-Quartz==12.2.2; sys_platform == "darwin"
+pyobjc-framework-Vision==12.2.2; sys_platform == "darwin"
+winrt-runtime==4.2.1; sys_platform == "win32"
+winrt-Windows.Foundation==4!10.0.28000.3231; sys_platform == "win32"
+winrt-Windows.Foundation.Collections==4!10.0.28000.3231; sys_platform == "win32"
+winrt-Windows.Globalization==4!10.0.28000.3231; sys_platform == "win32"
+winrt-Windows.Graphics.Imaging==4!10.0.28000.3231; sys_platform == "win32"
+winrt-Windows.Media.FaceAnalysis==4!10.0.28000.3231; sys_platform == "win32"
+winrt-Windows.Media.Ocr==4!10.0.28000.3231; sys_platform == "win32"
+winrt-Windows.Storage.Streams==4!10.0.28000.3231; sys_platform == "win32"
+zxing-cpp==3.2.2; sys_platform == "win32"

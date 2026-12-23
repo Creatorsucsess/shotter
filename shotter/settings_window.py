@@ -7,9 +7,10 @@ from PyQt6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, Q
                              QHBoxLayout, QLabel, QPushButton, QScrollArea, QSlider, QStackedWidget, QVBoxLayout,
                              QWidget)
 
-from .config import BACKDROPS, FORMATS, KIND_LABELS, prefs
+from .config import BACKDROPS, FORMATS, KIND_LABELS, WINDOWS, prefs
 from .drawing import _BLUR_CACHE
-from .theme import ui_css
+from .system import CTRL
+from .theme import top_gap, ui_css
 from .widgets import Card, GlassWindow, HotkeyEdit, Muted
 
 
@@ -25,7 +26,7 @@ class SettingsWindow(GlassWindow):
         self.pages = QStackedWidget()
         self.tabs = QButtonGroup(self)
         tab_row = QHBoxLayout()
-        tab_row.setContentsMargins(22, 44, 22, 0)
+        tab_row.setContentsMargins(22, top_gap(44), 22, 0)
         tab_row.setSpacing(6)
         roots = {}
         for i, name in enumerate(("Снимок", "Сохранение", "Приватность", "Клавиши")):
@@ -65,7 +66,7 @@ class SettingsWindow(GlassWindow):
             self.after.addItem(label, key)
         self.after.currentIndexChanged.connect(lambda: setattr(prefs, "after_capture", self.after.currentData()))
         self._section(root, "После снимка", [
-            ("Что делать после выделения", self.after, "С ⌥ откроется редактор"),
+            ("Что делать после выделения", self.after, "С Alt откроется редактор" if WINDOWS else "С ⌥ откроется редактор"),
         ])
 
         self.backdrop = QComboBox()
@@ -85,7 +86,7 @@ class SettingsWindow(GlassWindow):
         root = roots["Сохранение"]
         self._section(root, "Файл", [
             ("Формат", self.fmt, ""),
-            ("Качество", self._box(self.quality, self.q_val), "Для JPEG, HEIC и WebP"),
+            ("Качество", self._box(self.quality, self.q_val), "Для JPEG и WebP" if WINDOWS else "Для JPEG, HEIC и WebP"),
             ("Папка", self._box(self.dir_lbl, pick), ""),
             ("Спрашивать, куда сохранять", self.ask, "Иначе сохранится сразу в папку"),
         ])
@@ -95,10 +96,14 @@ class SettingsWindow(GlassWindow):
         self.glass.setMinimumWidth(120)
         self.glass.valueChanged.connect(lambda v: setattr(prefs, "glass", v))
         root = roots["Снимок"]
-        self._section(root, "Внешний вид", [
-            ("Прозрачность стекла", self._box(self._hint("матовое"), self.glass, self._hint("прозрачное")),
-             "Тема и прозрачность берутся из системных настроек", True),
-        ])
+        glass_row = self._box(self._hint("матовое"), self.glass, self._hint("прозрачное"))
+        if WINDOWS:
+            glass_row.setParent(self)
+            glass_row.hide()
+        else:
+            self._section(root, "Внешний вид", [
+                ("Прозрачность стекла", glass_row, "Тема и прозрачность берутся из системных настроек", True),
+            ])
 
         self.auto_blur = QCheckBox()
         self.auto_blur.toggled.connect(self._auto_blur_toggled)
@@ -138,13 +143,13 @@ class SettingsWindow(GlassWindow):
         for lay in roots.values():
             lay.addStretch(1)
         quit_btn = QPushButton("Выйти из Shotter")
-        quit_btn.setToolTip("Cmd+Q")
+        quit_btn.setToolTip(f"{CTRL}+Q")
         quit_btn.clicked.connect(QApplication.quit)
         foot = QHBoxLayout()
         foot.setContentsMargins(22, 8, 22, 18)
         foot.addStretch(1)
         foot.addWidget(quit_btn)
-        QShortcut(QKeySequence.StandardKey.Quit, self, activated=QApplication.quit)
+        QShortcut(QKeySequence("Ctrl+Q"), self, activated=QApplication.quit)
         # содержимое прокручивается, если не помещается на экране
         scroll = QScrollArea(self)
         scroll.setWidget(self.pages)

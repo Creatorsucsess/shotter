@@ -3,10 +3,12 @@
 Модули импортируют функции друг у друга по имени, поэтому подмена только в одном из них не дошла бы до остальных."""
 import importlib
 import pkgutil
+import sys
 
 import shotter
 
-MODULES = [importlib.import_module(f"shotter.{m.name}") for m in pkgutil.iter_modules(shotter.__path__)]
+OTHER = "vision_mac" if sys.platform == "win32" else "vision_win"  # распознавание чужой системы здесь не загрузится
+MODULES = [importlib.import_module(f"shotter.{m.name}") for m in pkgutil.iter_modules(shotter.__path__) if m.name != OTHER]
 
 
 class Whole:

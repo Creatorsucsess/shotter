@@ -9,7 +9,7 @@ from pathlib import Path
 from PyQt6.QtCore import QFile, QMarginsF, QRect, QSizeF
 from PyQt6.QtGui import QGuiApplication, QImage, QImageReader, QPageSize, QPainter, QPdfWriter
 
-from .config import FORMATS, HISTORY_DIR, HISTORY_KEEP, SAVE_DIR, log
+from .config import FORMATS, HISTORY_DIR, HISTORY_KEEP, SAVE_DIR, WINDOWS, log
 
 
 def make_dir(path) -> bool:
@@ -56,7 +56,7 @@ def load_image(path) -> QImage:
     return reader.read()
 
 
-IMAGE_FILES = "Изображения (*.png *.jpg *.jpeg *.heic *.tif *.tiff *.bmp *.webp)"
+IMAGE_FILES = f"Изображения (*.png *.jpg *.jpeg {'' if WINDOWS else '*.heic '}*.tif *.tiff *.bmp *.webp)"
 
 
 def clipboard_image() -> QImage:

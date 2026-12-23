@@ -1,0 +1,134 @@
+name: Сборка
+
+# Метка v1.2.3 собирает все версии и выкладывает их в Releases.
+# Ветки build/... только собирают: build/windows и build/mac — одну систему, остальные — всё.
+on:
+  push:
+    tags: ["v*"]
+    branches: ["build/**"]
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.0.0' }}
+  PYTHONUTF8: "1"
+
+jobs:
+  windows:
+    if: github.ref != 'refs/heads/build/mac'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+      - run: pip install -r requirements.txt pyinstaller==6.22.3
+      - name: Сборка и установщик
+        run: ./build_windows.ps1 -Version "$($env:VERSION.TrimStart('v'))"
+      - name: Проверка готовой сборки
+        shell: pwsh
+        run: |
+          $env:SHOTTER_DIR = "$env:RUNNER_TEMP\check"
+          New-Item -ItemType Directory -Force report | Out-Null
+          $p = Start-Process dist\Shotter\Shotter.exe -ArgumentList "--check", "report\check.json" -Wait -PassThru
+          Get-Content report\check.json -Encoding utf8
+          if ($p.ExitCode) { throw "проверка сборки: $($p.ExitCode)" }
+      - name: Живая проверка
+        if: always()
+        run: python tests/windows_live.py report/live dist/Shotter/Shotter.exe
+      - name: Снимки окон
+        if: always()
+        run: python tests/windows_views.py report/views
+      - name: Проверка интерфейса
+        if: always()
+        shell: pwsh
+        run: |
+          $jobs = foreach ($scale in "1", "1.5") {
+            Start-Process python -ArgumentList "tests/ui_audit.py" -NoNewWindow -PassThru `
+              -RedirectStandardOutput "report/audit_$scale.txt" -RedirectStandardError "report/audit_$scale.err.txt" `
+              -Environment @{ QT_QPA_PLATFORM = "offscreen:configfile=tests/screen.json"; QT_QPA_FONTDIR = "C:\Windows\Fonts"; QT_SCALE_FACTOR = $scale; PYTHONUTF8 = "1" }
+          }
+          $jobs | Wait-Process -Timeout 600
+          foreach ($scale in "1", "1.5") {
+            $text = Get-Content "report/audit_$scale.txt" -Encoding utf8 -Raw
+            "масштаб ${scale}:"; $text; Get-Content "report/audit_$scale.err.txt" -Encoding utf8 | Select-Object -Last 15
+            if ($text -notmatch "замечаний: 0 ") { $bad = $true }
+          }
+          if ($bad) { throw "проверка интерфейса нашла замечания" }
+      - name: Установка и удаление
+        if: always()
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\Shotter"
+          Start-Process dist\Shotter-Windows-Setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$dir" -Wait
+          $env:SHOTTER_DIR = "$env:RUNNER_TEMP\installed"
+          $p = Start-Process "$dir\Shotter.exe" -ArgumentList "--check", "report\installed.json" -Wait -PassThru
+          if ($p.ExitCode) { throw "установленное приложение не прошло проверку" }
+          Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait
+          Start-Sleep 3
+          if (Test-Path "$dir\Shotter.exe") { throw "после удаления остались файлы" }
+          "установка, запуск и удаление прошли"
+      - name: Журнал приложения
+        if: always()
+        shell: pwsh
+        run: Copy-Item "$env:LOCALAPPDATA\Shotter\Shotter.log" report\ -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-report
+          path: report
+          retention-days: 5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shotter-Windows
+          path: dist/Shotter-Windows-Setup.exe
+          retention-days: 5
+
+  mac:
+    if: github.ref != 'refs/heads/build/windows'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-26, name: AppleSilicon}
+          - {runner: macos-26-intel, name: Intel}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: python -m venv .venv && .venv/bin/pip install -r requirements.txt pyinstaller==6.22.3
+      - name: Сборка
+        run: ./build_dmg.sh && mv Shotter.dmg "Shotter-Mac-${{ matrix.name }}.dmg"
+      - name: Проверка готовой сборки
+        run: |
+          export QT_QPA_PLATFORM=offscreen SHOTTER_DIR="$RUNNER_TEMP/check"
+          code=0; dist/Shotter.app/Contents/MacOS/Shotter --check check.json || code=$?
+          cat check.json; file dist/Shotter.app/Contents/MacOS/Shotter; exit $code
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shotter-Mac-${{ matrix.name }}
+          path: Shotter-Mac-${{ matrix.name }}.dmg
+          retention-days: 5
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Shotter-*
+          path: files
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" files/* --title "Shotter ${GITHUB_REF_NAME#v}" --notes-file packaging/release_notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}

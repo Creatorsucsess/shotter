@@ -1,6 +1,5 @@
 """Панель в вырезе экрана."""
 import html
-import subprocess
 from pathlib import Path
 
 from PyQt6.QtCore import QEasingCurve, QMimeData, QPropertyAnimation, QRect, QRectF, QTimer, QUrl, Qt
@@ -11,6 +10,7 @@ from PyQt6.QtWidgets import QLabel, QWidget
 from .config import log
 from .files import clean_index, read_text_file, recent_history, save_history, trash
 from .mac import mac_frame, mac_set_frame, notch_place
+from .system import FILES, reveal
 from .theme import BRAND_A, LBL_CSS
 from .widgets import Btn, PopupMenu
 
@@ -106,7 +106,7 @@ class Thumb(QWidget):
             entries.append(("ocr", "Распознать текст", lambda: self.panel.ocr_path(self.path)))
             entries.append(("chart", "Построить график", lambda: self.panel.chart_path(self.path)))
         entries += [("open", "Открыть", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(self.path))),
-                    ("folder", "Показать в Finder", lambda: subprocess.run(["open", "-R", self.path])),
+                    ("folder", f"Показать в {FILES}", lambda: reveal(self.path)),
                     None,
                     ("trash", "В Корзину" if self.kind == "history" else "Убрать с полки",
                      lambda: self.panel.discard(self), True)]

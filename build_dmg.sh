@@ -13,6 +13,9 @@ for mp in /Volumes/Shotter*; do [ -d "$mp" ] && hdiutil detach "$mp" >/dev/null 
 
 PLIST=dist/Shotter.app/Contents/Info.plist
 /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$PLIST" 2>/dev/null || true
+V="${VERSION:-0.0.0}"; V="${V#v}"  # номер версии передаёт сборка на GitHub
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $V" "$PLIST" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $V" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :NSScreenCaptureUsageDescription string 'Shotter делает снимки экрана'" "$PLIST" 2>/dev/null || true
 # переводчик: системный Translation доступен только из Swift, поэтому это отдельная программа внутри приложения
 if command -v swiftc >/dev/null; then
@@ -46,5 +49,9 @@ rm -rf dist/dmg Shotter.dmg
 mkdir dist/dmg
 cp -R dist/Shotter.app dist/dmg/
 ln -s /Applications dist/dmg/Applications
-hdiutil create -volname Shotter -srcfolder dist/dmg -ov -format UDZO Shotter.dmg
+for try in 1 2 3; do  # образ иногда занят системой сразу после создания
+  hdiutil create -volname Shotter -srcfolder dist/dmg -ov -format UDZO Shotter.dmg && break
+  [ "$try" = 3 ] && exit 1
+  sleep 5
+done
 echo "Готово: $(pwd)/Shotter.dmg"

@@ -1,7 +1,6 @@
 """Библиотека снимков."""
 import collections
 import re
-import subprocess
 import threading
 import time
 from datetime import datetime
@@ -14,8 +13,9 @@ from PyQt6.QtGui import (QColor, QDesktopServices, QFont, QIcon, QKeySequence, Q
 from PyQt6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                              QPushButton, QVBoxLayout, QWidget)
 
-from .config import HISTORY_KEEP
+from .config import HISTORY_KEEP, WINDOWS
 from .files import load_index, read_text_file, recent_history, save_index, trash
+from .system import FILES, reveal
 from .theme import BRAND_A, fit_window, style_window, ui_css
 from .vision import ocr_file_text
 from .widgets import Btn, Muted, PopupMenu
@@ -361,7 +361,7 @@ class LibraryWindow(QWidget):
             entries.append(("pen", "Открыть в редакторе", lambda: self._edit(path)))
             entries.append(("ocr", "Распознать текст", lambda: self.app.ocr_path(path)))
             entries.append(("chart", "Построить график", lambda: self.app.chart_path(path)))
-        entries += [("open", "Открыть в «Просмотре»" if path.endswith(".png") else "Открыть", lambda: self._open(path)),
-                    ("folder", "Показать в Finder", lambda: subprocess.run(["open", "-R", path])),
+        entries += [("open", "Открыть в «Просмотре»" if path.endswith(".png") and not WINDOWS else "Открыть", lambda: self._open(path)),
+                    ("folder", f"Показать в {FILES}", lambda: reveal(path)),
                     None, ("trash", "В Корзину", lambda: self._delete(path), True)]
         PopupMenu(entries).popup(self.list.mapToGlobal(pos))

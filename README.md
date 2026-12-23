@@ -1,27 +1,53 @@
 # Shotter
 
-Скриншоты для macOS: стеклянные панели, панель в вырезе (notch), распознавание текста.
+Скриншоты для macOS и Windows: выделил область, нарисовал, скопировал. Распознавание текста и QR-кодов, скрытие личных данных, длинные снимки, графики из таблиц.
 
-## Сборка и установка
+## Скачать
+
+| Компьютер | Файл |
+|---|---|
+| Mac с процессором M1 и новее | [Shotter-Mac-AppleSilicon.dmg](https://github.com/Creatorsucsess/shotter/releases/latest/download/Shotter-Mac-AppleSilicon.dmg) |
+| Mac с процессором Intel | [Shotter-Mac-Intel.dmg](https://github.com/Creatorsucsess/shotter/releases/latest/download/Shotter-Mac-Intel.dmg) |
+| Windows 10 и 11, 64 бита | [Shotter-Windows-Setup.exe](https://github.com/Creatorsucsess/shotter/releases/latest/download/Shotter-Windows-Setup.exe) |
+
+Какой процессор в Mac: меню Apple → «Об этом Mac». Все версии лежат в [Releases](https://github.com/Creatorsucsess/shotter/releases).
+
+**Mac.** Открой dmg и перетащи Shotter в «Программы». Приложение не заверено Apple, поэтому первый запуск система остановит: открой «Системные настройки» → «Конфиденциальность и безопасность» и нажми «Всё равно открыть». Затем разреши «Запись экрана». После обновления это разрешение нужно выдать снова.
+
+**Windows.** Запусти установщик, права администратора не нужны. Подписи издателя у него нет, поэтому SmartScreen может показать предупреждение: «Подробнее» → «Выполнить в любом случае». Значок Shotter появится у часов, иногда под стрелкой «^».
+
+## Чем отличается версия для Windows
+
+- Сочетания по умолчанию: `Ctrl+Alt+A` область, `Ctrl+Alt+S` весь экран, `Ctrl+Alt+T` текст. Вместо `Cmd` в редакторе работает `Ctrl`.
+- Текст распознаёт сама Windows, теми языками, что в ней установлены. Для русского нужен русский язык: «Параметры» → «Время и язык» → «Язык и регион».
+- Нет перевода, меню «Поделиться», формата HEIC и прозрачного стекла: их даёт только macOS.
+- Панель, которая на Mac живёт в вырезе, стоит у верхнего края экрана и включается в меню значка.
+- Журнал: `%LOCALAPPDATA%\Shotter\Shotter.log`.
+
+## Сборка из исходников
+
+На Mac:
 
 ```bash
-cd shotter
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pyinstaller
 ./build_dmg.sh        # создаст Shotter.dmg
 ```
 
-Открой dmg, перетащи Shotter в «Программы». Первый запуск: правый клик → «Открыть» (подпись ad-hoc).
-Запуск без сборки: `.venv/bin/python main.py`.
+В Windows (нужны Python 3.14 и Inno Setup 6): `pip install -r requirements.txt pyinstaller`, затем `./build_windows.ps1`.
+
+Запуск без сборки: `python main.py`.
+
+Версии для скачивания собирает GitHub (`.github/workflows/build.yml`): метка вида `v1.2.3` выпускает новую версию для всех систем.
 
 ## Устройство кода
 
 `main.py` только запускает приложение, весь код лежит в папке `shotter`:
 
-- **Основа:** `config.py` (настройки, пути), `mac.py` (работа с macOS), `hotkeys.py`, `theme.py`, `icons.py`, `widgets.py` (общие кнопки и меню).
+- **Основа:** `config.py` (настройки, пути), `mac.py` и `win.py` (работа с системой, общий вход через `system.py`), `hotkeys.py`, `theme.py`, `icons.py`, `widgets.py` (общие кнопки и меню).
 - **Снимок:** `overlay.py` (выделение и редактор), `editor.py` (готовая картинка), `scroll.py` (длинный снимок), `drawing.py` (пометки), `files.py` (сохранение и история).
-- **Распознавание:** `vision.py` (текст, лица, QR), `sensitive.py` (личные данные), `charts.py` (таблица в график).
+- **Распознавание:** `vision.py` (текст, лица, QR; сама система в `vision_mac.py` и `vision_win.py`), `sensitive.py` (личные данные), `charts.py` (таблица в график).
 - **Окна:** `library.py`, `notch.py`, `settings_window.py`, `chart_window.py`, `text_window.py`, `onboarding.py`, `pin.py`, `menubar.py`.
-- **Сборка вместе:** `app.py`.
+- **Сборка вместе:** `app.py`. `selfcheck.py` проверяет готовую сборку: `Shotter --check отчёт.json`.
 
 Модули импортируют друг друга только в одну сторону, от окон к основе. Проверка интерфейса: `QT_QPA_PLATFORM=offscreen .venv/bin/python tests/ui_audit.py`.
 
@@ -35,7 +61,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pyinstaller
 
 После выдачи разрешения перезапусти приложение.
 
-## Хоткеи
+## Хоткеи (Mac)
 
 | Действие | Клавиши |
 |---|---|

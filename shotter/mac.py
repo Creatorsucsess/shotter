@@ -1,22 +1,28 @@
 """Всё, что говорит с macOS напрямую: окна, экраны, вырез, разрешения, автозапуск."""
 import os
 import plistlib
+import subprocess
 import sys
 
 from PyQt6.QtCore import QRect
 from PyQt6.QtGui import QGuiApplication
 
-from .config import LAUNCHER, LAUNCH_PLIST, log
+from .config import LAUNCHER, LAUNCH_PLIST, WINDOWS, log
 
 
 def is_cocoa():
     return sys.platform == "darwin" and QGuiApplication.platformName() == "cocoa"
 
 
+def only_instance():
+    """Второй экземпляр macOS не запускает сама."""
+    return True
+
+
 def reduce_transparency():
-    """Системная опция «Уменьшить прозрачность» (Универсальный доступ)."""
+    """Системная опция «Уменьшить прозрачность» (Универсальный доступ). В Windows размытого стекла нет вовсе."""
     if not is_cocoa():
-        return False
+        return WINDOWS
     try:
         from AppKit import NSWorkspace
         return bool(NSWorkspace.sharedWorkspace().accessibilityDisplayShouldReduceTransparency())
@@ -193,6 +199,10 @@ def notch_place():
     return screens[0][0] if screens else QGuiApplication.primaryScreen().geometry(), (False, 200, 6)
 
 
+def login_item_on():
+    return LAUNCH_PLIST.exists()
+
+
 def set_login_item(on: bool):
     if not on:
         LAUNCH_PLIST.unlink(missing_ok=True)
@@ -210,6 +220,15 @@ def front_app():
     from AppKit import NSWorkspace
     a = NSWorkspace.sharedWorkspace().frontmostApplication()
     return a if a is not None and a.processIdentifier() != os.getpid() else None
+
+
+def focus_app(app):
+    app.activateWithOptions_(0)
+
+
+def reveal(path):
+    """Показывает файл в Finder."""
+    subprocess.run(["open", "-R", path])
 
 
 def activate_app():

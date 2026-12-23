@@ -1,14 +1,16 @@
-"""Сочетания клавиш: разбор, показ и глобальная регистрация через Carbon."""
+"""Сочетания клавиш: разбор, показ и глобальная регистрация в macOS (для Windows см. win.py)."""
 import ctypes
-import sys
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QGuiApplication
 
-from .config import log
-from .mac import is_cocoa
+from .config import WINDOWS, log
 
 SYMBOLS = {"<cmd>": "⌘", "<ctrl>": "⌃", "<alt>": "⌥", "<shift>": "⇧", "<space>": "Space", "<enter>": "↩",
            "<tab>": "⇥"}
+if WINDOWS:
+    SYMBOLS = {"<cmd>": "Win+", "<ctrl>": "Ctrl+", "<alt>": "Alt+", "<shift>": "Shift+", "<space>": "Пробел",
+               "<enter>": "Enter", "<tab>": "Tab"}
 FKEYS = {getattr(Qt.Key, f"Key_F{i}"): f"<f{i}>" for i in range(1, 13)}
 # физические коды клавиш macOS (ANSI): хоткеи работают в любой раскладке, в том числе русской
 KEYCODES = {"a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12,
@@ -18,8 +20,21 @@ KEYCODES = {"a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c":
             ".": 47, "`": 50, "<enter>": 36, "<tab>": 48, "<space>": 49,
             "<f1>": 122, "<f2>": 120, "<f3>": 99, "<f4>": 118, "<f5>": 96, "<f6>": 97, "<f7>": 98, "<f8>": 100,
             "<f9>": 101, "<f10>": 109, "<f11>": 103, "<f12>": 111}
+if WINDOWS:  # виртуальные коды: буквы и цифры не зависят от того, русская раскладка или английская
+    KEYCODES = {c: ord(c.upper()) for c in "abcdefghijklmnopqrstuvwxyz0123456789"}
+    KEYCODES |= {"=": 0xBB, "-": 0xBD, "[": 0xDB, "]": 0xDD, "'": 0xDE, ";": 0xBA, "\\": 0xDC, ",": 0xBC, "/": 0xBF,
+                 ".": 0xBE, "`": 0xC0, "<enter>": 0x0D, "<tab>": 0x09, "<space>": 0x20}
+    KEYCODES |= {f"<f{i}>": 0x6F + i for i in range(1, 13)}
 KEYNAMES = {v: k for k, v in KEYCODES.items()}
 CARBON_MODS = {"<cmd>": 0x100, "<shift>": 0x200, "<alt>": 0x800, "<ctrl>": 0x1000}
+
+
+def physical_key(e):
+    """QKeyEvent -> имя клавиши по её месту на клавиатуре (раскладка не мешает) или None."""
+    if QGuiApplication.platformName() in ("cocoa", "windows"):
+        return KEYNAMES.get(e.nativeVirtualKey())
+    k = e.key()  # в тестах без экрана системных кодов нет
+    return FKEYS.get(k) or ("<space>" if k == Qt.Key.Key_Space else chr(k).lower() if 33 <= k < 127 else None)
 
 
 def pretty_hotkey(combo: str) -> str:
@@ -31,7 +46,7 @@ def pretty_hotkey(combo: str) -> str:
 
 def hotkey_from_event(e):
     """QKeyEvent -> строка pynput («<cmd>+<shift>+2») или None, если сочетание неполное."""
-    m, mac = e.modifiers(), sys.platform == "darwin"
+    m, mac = e.modifiers(), not WINDOWS
     mods = []
     # в Qt на macOS Control = Cmd, а Meta = Ctrl
     if m & Qt.KeyboardModifier.ControlModifier:
@@ -43,23 +58,8 @@ def hotkey_from_event(e):
     if m & Qt.KeyboardModifier.ShiftModifier:
         mods.append("<shift>")
     strong = [m for m in mods if m != "<shift>"]  # один Shift не годится: он перехватил бы заглавные буквы везде
-    k = e.key()
-    if is_cocoa():  # по физической клавише, чтобы раскладка не мешала
-        key = KEYNAMES.get(e.nativeVirtualKey())
-        if key is None:
-            return None
-        if not strong and not key.startswith("<f"):
-            return None
-        return "+".join(mods + [key])
-    if k in FKEYS:
-        key = FKEYS[k]
-    elif k == Qt.Key.Key_Space:
-        key = "<space>"
-    elif 33 <= k < 127:
-        key = chr(k).lower()
-    else:
-        return None
-    if not strong and k not in FKEYS:
+    key = physical_key(e)
+    if key is None or (not strong and not key.startswith("<f")):
         return None  # без модификатора глобально занимать клавишу нельзя
     return "+".join(mods + [key])
 

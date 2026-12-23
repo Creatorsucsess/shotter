@@ -1,9 +1,12 @@
 """Иконки, нарисованные кодом."""
 import math
+import sys
+from pathlib import Path
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 
+from .config import LAUNCHER, WINDOWS
 from .theme import contrast
 
 
@@ -224,7 +227,10 @@ def draw_icon(p, kind, r, col, btn=None):
 
 
 def make_icon():
-    """Монохромная иконка: на macOS это template-маска, сама подстраивается под тёмный/светлый меню-бар."""
+    """Монохромная иконка: на macOS это template-маска, сама подстраивается под тёмный/светлый меню-бар.
+    В Windows маски нет, поэтому там цветной значок приложения: виден на любой панели задач."""
+    if WINDOWS:
+        return QIcon(str(Path(getattr(sys, "_MEIPASS", LAUNCHER.parent)) / "assets" / "Shotter.ico"))
     pm = QPixmap(64, 64)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)

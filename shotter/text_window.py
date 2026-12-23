@@ -8,7 +8,7 @@ from PyQt6.QtCore import QObject, QProcess, QUrl, Qt, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
 from PyQt6.QtWidgets import QHBoxLayout, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
-from .config import LAUNCHER, log
+from .config import LAUNCHER, WINDOWS, log
 from .theme import fit_window, style_window, ui_css
 from .vision import is_link
 from .widgets import Muted
@@ -125,6 +125,7 @@ class TextResultWindow(QWidget):
         self.tr_btn.setToolTip("Перевод на этом Mac, без интернета. С русского на английский, с остальных на русский")
         self.tr_btn.clicked.connect(self._translate)
         row.addWidget(self.tr_btn)
+        self.tr_btn.setVisible(not WINDOWS)  # переводчика, работающего на устройстве, в Windows нет
         copy = QPushButton("Копировать всё")
         copy.setDefault(True)
         copy.clicked.connect(self._copy)

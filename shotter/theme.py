@@ -7,7 +7,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtGui import QColor, QGuiApplication, QPainter, QPen, QPixmap, QPolygonF
 
-from .config import prefs
+from .config import WINDOWS, prefs
 from .mac import reduce_transparency
 
 
@@ -117,6 +117,11 @@ def style_window(w):
 
     prefs.changed.connect(restyle)
     w.destroyed.connect(lambda *_: prefs.changed.disconnect(restyle))
+
+
+def top_gap(px):
+    """Отступ сверху: на macOS содержимое заходит под прозрачный заголовок окна, в Windows заголовок отдельный."""
+    return px - 30 if WINDOWS else px
 
 
 def muted_color():

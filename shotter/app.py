@@ -12,15 +12,14 @@ from PyQt6.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox, QSyst
 
 from .chart_window import ChartWindow
 from .charts import build_table, dataset_from_rows, with_header
-from .config import LAUNCHER, LAUNCH_PLIST, SAVE_DIR, log, prefs
+from .config import LAUNCHER, LOG_FILE, NOTCH_NAME, SAVE_DIR, WINDOWS, log, prefs
 from .editor import EditorHost
 from .files import (IMAGE_FILES, clean_index, clear_history, clipboard_image, load_image, make_dir, read_text_file,
                     recent_history, save_history)
-from .hotkeys import CarbonHotkeys, pretty_hotkey
+from .hotkeys import CarbonHotkeys, KEYCODES, pretty_hotkey
 from .icons import make_icon
 from .library import LibraryWindow
-from .mac import (activate_app, front_app, is_cocoa, mac_has_screen_access, mac_prepare_window,
-                  mac_request_screen_access, set_login_item, visible_windows)
+from .mac import activate_app, is_cocoa, mac_has_screen_access, mac_prepare_window, mac_request_screen_access
 from .menubar import MacStatusItem
 from .notch import NotchPanel
 from .onboarding import OnboardingWindow
@@ -29,10 +28,14 @@ from .pin import PinWindow
 from .scroll import ScrollCapture
 from .sensitive import hide_boxes
 from .settings_window import SettingsWindow
+from .system import focus_app, front_app, login_item_on, only_instance, set_login_item, visible_windows
 from .text_window import TextResultWindow
 from .theme import TOOLTIP_CSS
 from .vision import deliver_text, ocr_words, read_image
 from .widgets import HotkeyEdit
+
+if WINDOWS:
+    from .win import WinHotkeys
 
 
 class App(QObject):
@@ -58,7 +61,7 @@ class App(QObject):
         clean_index()
         prefs.changed.connect(self._prefs_changed)
         QGuiApplication.styleHints().colorSchemeChanged.connect(lambda *_: prefs.changed.emit())
-        self.set_notch(self.settings.value("notch", True, type=bool))
+        self.set_notch(self.settings.value("notch", not WINDOWS, type=bool))
         if not self.settings.value("onboarded", False, type=bool):
             QTimer.singleShot(1800, self.show_onboarding)
         self._watch_screens()
@@ -73,6 +76,11 @@ class App(QObject):
             from Foundation import NSNotificationCenter, NSOperationQueue
             self._screen_watch = NSNotificationCenter.defaultCenter().addObserverForName_object_queue_usingBlock_(
                 NSApplicationDidChangeScreenParametersNotification, None, NSOperationQueue.mainQueue(), changed)
+        else:
+            watch = lambda screen: screen.geometryChanged.connect(changed)
+            app.screenAdded.connect(watch)
+            for screen in app.screens():
+                watch(screen)
 
     def _build_native_menu(self):
         try:
@@ -104,9 +112,9 @@ class App(QObject):
                 mi.setState_(1 if new else 0)
                 handler(new)
 
-            st.add("Панель в вырезе", lambda mi: toggle(mi, self.set_notch),
-                   checked=self.settings.value("notch", True, type=bool))
-            st.add("Запускать при входе", lambda mi: toggle(mi, set_login_item), checked=LAUNCH_PLIST.exists())
+            st.add(NOTCH_NAME, lambda mi: toggle(mi, self.set_notch),
+                   checked=self.settings.value("notch", not WINDOWS, type=bool))
+            st.add("Запускать при входе", lambda mi: toggle(mi, set_login_item), checked=login_item_on())
             st.separator()
             st.add("Выход", lambda mi: QApplication.quit())
             log.info("значок в строке меню создан (NSStatusItem)")
@@ -134,17 +142,18 @@ class App(QObject):
         menu.addAction("Открыть папку со снимками", self.open_dir)
         menu.addAction("Очистить историю…", lambda *_: self.clear_history())
         menu.addAction("Закрыть все закреплённые", self.close_pins)
-        menu.addAction("Проверить разрешения…", lambda *_: self.check_access())
+        if not WINDOWS:
+            menu.addAction("Проверить разрешения…", lambda *_: self.check_access())
         menu.addSeparator()
         menu.addAction("Настройки…", lambda *_: self.show_settings())
         menu.addAction("Как пользоваться…", lambda *_: self.show_onboarding())
-        notch_act = menu.addAction("Панель в вырезе")
+        notch_act = menu.addAction(NOTCH_NAME)
         notch_act.setCheckable(True)
-        notch_act.setChecked(self.settings.value("notch", True, type=bool))
+        notch_act.setChecked(self.settings.value("notch", not WINDOWS, type=bool))
         notch_act.toggled.connect(self.set_notch)
         login_act = menu.addAction("Запускать при входе")
         login_act.setCheckable(True)
-        login_act.setChecked(LAUNCH_PLIST.exists())
+        login_act.setChecked(login_item_on())
         login_act.toggled.connect(set_login_item)
         menu.addSeparator()
         menu.addAction("Выход", QApplication.quit)
@@ -370,22 +379,23 @@ class App(QObject):
                 self.hk_items[attr].setTitle_(f"{titles[attr]}   {hint}")
             else:
                 self.hk_actions[attr].setText(f"{titles[attr]}\t{hint}")
-        if not is_cocoa():
+        if QGuiApplication.platformName() not in ("cocoa", "windows"):
             return
-        if not hasattr(self, "_carbon"):
-            # выходим из обработчика Carbon, прежде чем открывать окна
-            self._carbon = CarbonHotkeys(lambda name: QTimer.singleShot(0, lambda: self.do(name)))
-        errors = self._carbon.set({prefs.hk_region: "region", prefs.hk_full: "full", prefs.hk_ocr: "ocr"})
+        if not hasattr(self, "_keys"):
+            # выходим из системного обработчика, прежде чем открывать окна
+            pressed = lambda name: QTimer.singleShot(0, lambda: self.do(name))
+            self._keys = WinHotkeys(pressed, KEYCODES) if WINDOWS else CarbonHotkeys(pressed)
+        errors = self._keys.set({prefs.hk_region: "region", prefs.hk_full: "full", prefs.hk_ocr: "ocr"})
         log.info("хоткеи зарегистрированы, ошибки: %s", errors)
         if errors:
             bad = ", ".join(pretty_hotkey(c) for c in errors)
             self.notify(f"Сочетание уже занято другим приложением: {bad}. Выберите другое в настройках.")
 
     def _recording(self, on):
-        if not hasattr(self, "_carbon"):
+        if not hasattr(self, "_keys"):
             return
         if on:
-            self._carbon.set({})
+            self._keys.set({})
         else:
             self._start_hotkey()
 
@@ -508,7 +518,7 @@ class App(QObject):
         self.scroller.finished.connect(self._scroll_done)
         front = getattr(self, "_front", None)
         if front is not None:  # страницу можно листать и клавишами
-            QTimer.singleShot(60, lambda: front.activateWithOptions_(0))
+            QTimer.singleShot(60, lambda: focus_app(front))
         QTimer.singleShot(300, self.scroller.start)  # окно выделения должно уйти с экрана
         log.info("длинный снимок: область %s", self.scroller.rect.getRect())
 
@@ -657,14 +667,20 @@ class App(QObject):
 
 
 def main():
-    log_file = Path.home() / "Library" / "Logs" / "Shotter.log"
-    log_file.parent.mkdir(parents=True, exist_ok=True)
-    logging.basicConfig(filename=str(log_file), level=logging.INFO,
+    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(filename=str(LOG_FILE), level=logging.INFO, encoding="utf-8",
                         format="%(asctime)s %(levelname)s %(message)s")
     # необработанная ошибка в слоте PyQt6 по умолчанию роняет приложение: пишем в лог и живём дальше
     sys.excepthook = lambda t, v, tb: log.error("необработанная ошибка", exc_info=(t, v, tb))
+    if len(sys.argv) > 2 and sys.argv[1] == "--check":  # проверка готовой сборки: пишет отчёт в файл и выходит
+        from .selfcheck import check
+        sys.exit(check(sys.argv[2]))
+    if not only_instance():
+        sys.exit(0)
     log.info("запуск Shotter")
     app = QApplication(sys.argv)
+    if WINDOWS:
+        app.setWindowIcon(make_icon())
     app.setStyleSheet(TOOLTIP_CSS)  # подсказки при наведении: тёмные, со скруглением, как остальной интерфейс
     app.setQuitOnLastWindowClosed(False)
     mac_request_screen_access()

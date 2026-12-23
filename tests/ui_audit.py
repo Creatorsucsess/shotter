@@ -1,6 +1,7 @@
 """Автоматическая проверка интерфейса Shotter на дефекты: слипшиеся и вылезающие элементы, обрезанный текст,
 низкие контролы, нажатие каждой кнопки, окна во всех темах и шрифтах.
 Запуск: QT_QPA_PLATFORM=offscreen .venv/bin/python tests/ui_audit.py"""
+import asyncio  # до подмены Popen: в Windows asyncio наследует от него свой класс
 import os, sys, tempfile, shutil, time, traceback
 from pathlib import Path
 os.environ["SHOTTER_DIR"] = tempfile.mkdtemp(prefix="shotter_test_")
@@ -22,7 +23,7 @@ QtCore.QSettings = TestSettings  # до импорта кода: он созда
 from whole import main
 main.Translator.program = staticmethod(lambda: "")  # аудит нажимает все кнопки: без настоящего перевода и загрузки языков
 main.QDesktopServices.openUrl = staticmethod(lambda url: True)  # и без открытия ссылок в браузере
-assert main.prefs.s.fileName().startswith(os.environ["SHOTTER_DIR"]), "тест не изолирован от настоящих настроек"
+assert Path(main.prefs.s.fileName()).parent.resolve() == Path(os.environ["SHOTTER_DIR"]).resolve(), "тест не изолирован от настоящих настроек"
 
 ERRORS = []
 sys.excepthook = lambda t, v, tb: ERRORS.append("".join(traceback.format_exception(t, v, tb))[-400:])
@@ -205,7 +206,7 @@ def run_windows(theme, family):
         w.close()
 
 def run_editor():
-    for W, H in ((1280, 800), (1440, 900), (1728, 1117), (2560, 1440)):
+    for W, H in ((1097, 617), (1280, 720), (1366, 768), (1280, 800), (1440, 900), (1728, 1117), (2560, 1440)):
         pm = QPixmap(W, H); pm.fill(QColor("#889")); ov = main.Overlay(pm, QRect(0, 0, W, H)); ov.show()
         import random; rnd = random.Random(W)
         for k in range(120):

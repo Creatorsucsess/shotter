@@ -6,7 +6,7 @@ from PyQt6.QtGui import QColor, QImage, QPainter
 
 from .config import log, prefs
 from .drawing import Ann, draw_ann
-from .vision import ScanError, _cg_image, _read_lines, find_faces
+from .vision import ScanError, _read_lines, engine, find_faces
 
 DATE_LIKE = re.compile(r"\d{1,2}[./]\d{1,2}[./]\d{2,4}|\d{4}-\d{1,2}-\d{1,2}")
 IPV4 = re.compile(r"(?:\d{1,3}\.){3}\d{1,3}")
@@ -88,7 +88,7 @@ SENSITIVE = [
 
 
 def _line_boxes(lines):
-    """Для строк Vision: (текст, объект строки, рамка в долях картинки с началом слева сверху)."""
+    """Для распознанных строк: (текст, объект строки, рамка в долях картинки с началом слева сверху)."""
     out = []
     for c, top, k in lines:
         text = c.string()
@@ -144,8 +144,8 @@ def find_sensitive(img: QImage, enabled=None):
         boxes.append(box)
 
     try:
-        cg = _cg_image(img)
-        for para in _paragraphs(_line_boxes(_read_lines(cg))):
+        pic = engine.picture(img)
+        for para in _paragraphs(_line_boxes(_read_lines(pic))):
             for kind, rx, joins, ok in SENSITIVE:
                 if kind not in enabled:
                     continue
@@ -176,7 +176,7 @@ def find_sensitive(img: QImage, enabled=None):
                             add((bb.origin.x, it["top"] + it["k"] * (1 - bb.origin.y - bb.size.height),
                                  bb.size.width, it["k"] * bb.size.height))
         if "face" in enabled:
-            for x, y, w, h in find_faces(cg):  # рамка чуть шире лица: волосы и подбородок тоже закрываются
+            for x, y, w, h in find_faces(pic):  # рамка чуть шире лица: волосы и подбородок тоже закрываются
                 add((max(0.0, x - w * 0.12), max(0.0, y - h * 0.15), min(1.0, w * 1.24), min(1.0, h * 1.3)))
     except Exception as ex:
         log.exception("поиск конфиденциального не сработал")

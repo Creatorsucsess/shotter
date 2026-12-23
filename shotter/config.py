@@ -1,18 +1,25 @@
 """Пути, константы и настройки."""
 import logging
 import os
+import sys
 from pathlib import Path
 
-from PyQt6.QtCore import QObject, QSettings, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, QSettings, QStandardPaths, Qt, pyqtSignal
 from PyQt6.QtGui import QColor
 
-HOTKEY = os.environ.get("SHOTTER_HOTKEY", "<ctrl>+<shift>+a")
-HOTKEY_FULL = os.environ.get("SHOTTER_HOTKEY_FULL", "<ctrl>+<shift>+s")
-HOTKEY_OCR = os.environ.get("SHOTTER_HOTKEY_OCR", "<ctrl>+<shift>+t")
-SAVE_DIR = Path(os.environ.get("SHOTTER_DIR", Path.home() / "Pictures" / "Shotter"))
+WINDOWS = sys.platform == "win32"
+# в Windows Ctrl+Shift занят браузерами и редакторами
+HOTKEY = os.environ.get("SHOTTER_HOTKEY", "<ctrl>+<alt>+a" if WINDOWS else "<ctrl>+<shift>+a")
+HOTKEY_FULL = os.environ.get("SHOTTER_HOTKEY_FULL", "<ctrl>+<alt>+s" if WINDOWS else "<ctrl>+<shift>+s")
+HOTKEY_OCR = os.environ.get("SHOTTER_HOTKEY_OCR", "<ctrl>+<alt>+t" if WINDOWS else "<ctrl>+<shift>+t")
+# в Windows папка «Изображения» часто перенесена в OneDrive, поэтому место узнаём у системы
+PICTURES = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation) if WINDOWS else ""
+SAVE_DIR = Path(os.environ.get("SHOTTER_DIR", Path(PICTURES or Path.home() / "Pictures") / "Shotter"))
 HISTORY_DIR = SAVE_DIR / "История"
 HISTORY_KEEP = 200
 LAUNCH_PLIST = Path.home() / "Library" / "LaunchAgents" / "com.shotter.app.plist"
+LOG_FILE = (Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Shotter" if WINDOWS
+            else Path.home() / "Library" / "Logs") / "Shotter.log"
 LAUNCHER = Path(__file__).resolve().parent.parent / "main.py"  # запуск из исходников, без сборки
 
 PALETTE = [QColor("#ff3b30"), QColor("#ffcc00"), QColor("#34c759"),
@@ -38,6 +45,8 @@ HANDLE_CURSORS = {"tl": Qt.CursorShape.SizeFDiagCursor, "br": Qt.CursorShape.Siz
 FORMATS = {"png": ("PNG", "png", False), "jpeg": ("JPEG", "jpg", True), "heic": ("HEIC", "heic", True),
            "webp": ("WebP", "webp", True), "tiff": ("TIFF", "tiff", False), "bmp": ("BMP", "bmp", False),
            "pdf": ("PDF", "pdf", False)}
+if WINDOWS:
+    del FORMATS["heic"]  # его умеет только macOS
 
 
 def _pref(key, default, typ):
@@ -94,5 +103,7 @@ prefs = Prefs()
 BACKDROPS = {"sunset": ("Закат", "#ff9a8b", "#ff5e8a"), "ocean": ("Океан", "#2193b0", "#6dd5ed"),
              "forest": ("Лес", "#0f9b8e", "#38ef7d"), "dusk": ("Сумерки", "#667eea", "#764ba2"),
              "graphite": ("Графит", "#232526", "#515558"), "snow": ("Снег", "#f5f7fa", "#c3cfe2")}
+
+NOTCH_NAME = "Панель у верхнего края" if WINDOWS else "Панель в вырезе"
 
 log = logging.getLogger("shotter")
